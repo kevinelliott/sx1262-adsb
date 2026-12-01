@@ -9,6 +9,7 @@
 #include "display.h"
 #include "storage.h"
 #include "tuning.h"
+#include "trigger.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "driver/gpio.h"
@@ -21,6 +22,7 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -39,6 +41,10 @@ static void wake_radio(void *task) { xTaskNotifyGive((TaskHandle_t)task); }
  * the synthesizer. "Applied" means calibration and rearming both succeeded. */
 static atomic_uint requested_hz=DEFAULT_HZ, applied_hz, failed_hz;
 static atomic_bool watching;
+/* Owned by the radio task. USB sets trigger_request (0 = automatic). */
+static Trigger trigger;
+static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
+static atomic_bool trigger_auto=true;
 static Menu menu;
 static uint32_t saved_hz=DEFAULT_HZ;
 static bool settings_ok;
@@ -82,6 +88,7 @@ static esp_err_t arm_channel(Capture *c) {
         }
     }
     esp_err_t err=radio_calibrate(&c->floor,&c->threshold);
+    if (err==ESP_OK) c->threshold=trigger_level(c->floor,trigger.margin);
     if (err==ESP_OK) err=radio_arm(c->threshold);
     if (err==ESP_OK) atomic_store(&applied_hz,c->dial_hz);
     return err;
@@ -102,6 +109,7 @@ static esp_err_t sample_scope(uint32_t hz, int64_t now, const Capture *burst) {
 
 static esp_err_t listen(void) {
     Capture c={.dial_hz=DEFAULT_HZ};
+    trigger_init(&trigger);
     esp_err_t err=radio_start(false);
     if (err==ESP_OK) err=arm_channel(&c);
     if (err!=ESP_OK) return err;
@@ -136,14 +144,22 @@ static esp_err_t listen(void) {
         if (state==SCAN_COMPLETE) {
             unsigned waiting=uxQueueMessagesWaiting(captures);
             ReplyShape needed=waiting<QUEUE_DEPTH/2 ? SHORT_REPLY : LONG_REPLY;
+            bool pressure=true;
             if (waiting>=UNCHECKED && decoder_candidate(&c)<needed) {
                 atomic_fetch_add(&filtered,1);
             } else if (xQueueSend(captures,&c,0)!=pdTRUE) {
                 atomic_fetch_add(&full_queue,1);
             } else {
+                pressure=false;
                 unsigned depth=uxQueueMessagesWaiting(captures);
                 if (depth>atomic_load(&high_water)) atomic_store(&high_water,depth);
             }
+            unsigned wanted=atomic_exchange(&trigger_request,TRIGGER_UNCHANGED);
+            if (wanted!=TRIGGER_UNCHANGED) trigger_set(&trigger,wanted,now);
+            /* Already rearmed above. The new level applies to the next arm. */
+            c.threshold=trigger_level(c.floor,trigger_update(&trigger,now,pressure));
+            atomic_store(&margin_now,trigger.margin);
+            atomic_store(&trigger_auto,trigger.automatic);
         }
         if (recalibrate) {
             if (state==SCAN_ARMED && (err=radio_finish())!=ESP_OK) return err;
@@ -292,13 +308,21 @@ static void console(bool screen_ok) {
             }
             else if (!strcmp(line,"status"))
                 printf("SXSTATUS %08"PRIx32" ready=%u bursts=%u polls=%u queue_peak=%u queue_full=%u filtered=%u idle_polls=%u "
-                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s\n",boot_id,atomic_load(&ready),
+                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s trigger_half_db=%u trigger=%s\n",boot_id,atomic_load(&ready),
                        atomic_load(&bursts),atomic_load(&polls),atomic_load(&high_water),atomic_load(&full_queue),atomic_load(&filtered),atomic_load(&idle_polls),
                        atomic_load(&max_rearm_us),atomic_load(&restarts),atomic_load(&deferred),mounted,screen_ok,atomic_load(&applied_hz),
                        (unsigned)saved_hz,menu.open,menu.open?view.columns:0,menu.open?view.samples:0,
                        menu.open?view.level:-1,menu.open?view.strongest:-1,menu.open?view.triggers:0,
                        menu.open?(unsigned)view.block:0,menu.open && view.zoom,
-                       decoder_workspace_internal()?"internal":"psram");
+                       decoder_workspace_internal()?"internal":"psram",
+                       atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed");
+            else if (!strncmp(line,"trigger ",8)) {
+                /* "trigger auto", or a fixed level in half-dB steps above the floor. */
+                char *end;
+                unsigned long half_db=strtoul(line+8,&end,10);
+                if (!strcmp(line+8,"auto")) atomic_store(&trigger_request,0);
+                else if (!*end && half_db>0) atomic_store(&trigger_request,(unsigned)half_db);
+            }
             else if (!strncmp(line,"import ",7) && mounted) {
                 bool ok=storage_import(line+7);
                 puts(ok?"SXIMPORT OK":"SXIMPORT ERROR");
@@ -340,6 +364,8 @@ static void field_task(void *unused) {
                 for (int i=0; i<7; i++) printf("%02x",r.word[i]);
                 printf(" %u\n",r.evidence_count);
             }
+            char avr[40];
+            if (avr_line(avr,sizeof(avr),&r)) fputs(avr,stdout);
             if (r.length || now-last_save>=30000) {
                 log_ok=mounted && storage_save(line,r.length!=0);
                 memcpy(trace,r.capture.raw,SAMPLES);
