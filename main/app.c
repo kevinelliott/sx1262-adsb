@@ -45,7 +45,7 @@ static atomic_bool watching;
 /* Owned by the radio task. USB sets trigger_request (0 = automatic). */
 static Trigger trigger;
 static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
-static atomic_bool trigger_auto=true;
+static atomic_bool trigger_auto;
 static Menu menu;
 static uint32_t saved_hz=DEFAULT_HZ;
 static bool settings_ok;

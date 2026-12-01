@@ -1,8 +1,12 @@
 #include "trigger.h"
 
 void trigger_init(Trigger *t) {
+    /* Fixed by default. On a T-Echo indoors, automatic mode sat at the 7 dB
+     * cap and decoded nothing in 10 minutes, against 16 frames at 2.5 dB: a
+     * later crossing moves the reply within the capture away from where the
+     * decoder looks for the preamble. Keep it as a bench option only. */
     t->margin = TRIGGER_MIN;
-    t->automatic = true;
+    t->automatic = false;
     t->raised = t->quiet_since = 0;
 }
 

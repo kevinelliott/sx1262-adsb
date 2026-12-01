@@ -7,7 +7,9 @@
 int main(void) {
     Trigger t;
     trigger_init(&t);
-    CHECK(t.margin==TRIGGER_MIN);
+    CHECK(t.margin==TRIGGER_MIN && !t.automatic);
+    CHECK(trigger_update(&t,1000,true)==TRIGGER_MIN);  /* Fixed by default. */
+    trigger_set(&t,0,0);
     /* Pressure raises at most one step per second. */
     CHECK(trigger_update(&t,1000,true)==TRIGGER_MIN+1);
     CHECK(trigger_update(&t,1500,true)==TRIGGER_MIN+1);

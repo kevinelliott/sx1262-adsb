@@ -5,7 +5,7 @@
 > - **Bluetooth LE on the T-Echo.** It advertises as `ADSB-TEcho-XXXX` and sends the same lines over the Nordic UART Service. `status`, `tune` and `trigger` also work over Bluetooth.
 > - **WiFi on ESP32-S3 boards.** Run `wifi ssid <name>`, `wifi pass <password>`, `wifi on` over USB. The board serves raw frames on TCP port 30002 (`readsb --net-connector=<board-ip>,30002,raw_in`). `wifi push <ip>:30001` sends them to a readsb raw input instead.
 > - **Heltec WiFi LoRa 32 V3 / V3.1** (`idf.py -B build-heltec_v3 -DBOARD=heltec_v3 build`).
-> - **Adaptive trigger.** When the decoder queue overflows, the trigger level rises in 0.5 dB steps from 2.5 dB to at most 7 dB above the noise floor. It drops back after quiet periods. Every aircraft word in the recorded fixtures rose at least 12 dB, while most background triggers rise 4–5 dB. `status` shows `trigger_half_db`. `trigger <n>` sets a fixed level, `trigger auto` restores automatic.
+> - **Trigger control.** `trigger <n>` sets the trigger level in half-dB steps above the noise floor (default 5, which is 2.5 dB, as upstream). `status` shows `trigger_half_db`. `trigger auto` is an experiment that raises the level while the decoder queue overflows. On a T-Echo it sat at 7 dB and decoded nothing in 10 minutes, against 16 frames from 9 aircraft at 2.5 dB, so it is off by default.
 > - **Bridge.** [`host/bridge/adsb_bridge.py`](host/bridge/adsb_bridge.py) turns USB serial or Bluetooth into a raw TCP feed for readsb.
 > - The ESP32-S3 app partition grew to 1.875 MiB for WiFi. The journal moved to `0x1f0000`. Run `install.py --new-layout` once on a board that has the upstream layout.
 

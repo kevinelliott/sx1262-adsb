@@ -1,10 +1,10 @@
 #ifndef LILYGO_TRIGGER_H
 #define LILYGO_TRIGGER_H
 /* The radio starts a recording when the 60 us average rises above the floor
- * by `margin` half-dB codes. Recorded aircraft words so far rose at least
- * 12 dB, while most background triggers rise 4-5 dB. When the single queue
- * overflows, the weakest bursts are the ones least likely to decode, so the
- * margin climbs in busy air and drifts back down once the queue keeps up. */
+ * by `margin` half-dB codes (2.5 dB by default). "trigger auto" lets the
+ * margin climb while the decoder queue overflows and drift back when quiet.
+ * It is experimental: a higher level crosses later in each reply, and on a
+ * T-Echo at the 7 dB cap nothing decoded. "trigger <n>" fixes the level. */
 #include <stdbool.h>
 #include <stdint.h>
 

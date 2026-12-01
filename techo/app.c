@@ -25,7 +25,7 @@ static atomic_uint filtered, deferred;
  * trigger_request (0 means automatic) and reads the result in margin_now. */
 static Trigger trigger;
 static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
-static atomic_bool trigger_auto=true;
+static atomic_bool trigger_auto;
 static atomic_int radio_error, decoder_ok;
 static atomic_bool ready, watching, painted;
 static Scope scope;
