@@ -405,6 +405,53 @@ static int same_ticks(const int16_t *left, const int16_t *right, int n) {
     return 1;
 }
 
+/* Most of the 72 stored timing grids repeat an earlier one moved by whole
+ * samples: from its first reading at or after the preamble start, grid 23
+ * reads the same ticks as grid 0 does one sample later. Two trials that start
+ * those ticks at the same sample compute the same observations, quiet level,
+ * gain, preamble error and trellis. `origin` names the first grid with each
+ * tick sequence (itself when none); `first` is a grid's first tick >= 0. */
+typedef struct {
+    const sx_model *model;
+    uint8_t origin[SX_TEMPLATES], first[SX_TEMPLATES];
+} sx_origins;
+
+static int first_tick(const sx_model *m, int grid) {
+    const int16_t *ticks = m->ticks+grid*m->fetches;
+    int first = 0;
+    while (first < m->fetches && ticks[first] < 0) first++;
+    return first;
+}
+
+static const sx_origins *grid_origins(const sx_model *m) {
+    static sx_origins cache[8];
+    static unsigned next;
+    for (unsigned i = 0; i < 8; i++) if (cache[i].model == m) return &cache[i];
+    sx_origins *o = &cache[next++ & 7];
+    for (int g = 0; g < SX_TEMPLATES; g++) {
+        const int16_t *ticks = m->ticks+g*m->fetches;
+        int first = first_tick(m, g);
+        o->first[g] = (uint8_t)first;
+        o->origin[g] = (uint8_t)g;
+        for (int i = 0; i < g; i++) {
+            int start = o->first[i], n = m->fetches-(first > start ? first : start);
+            if (same_ticks(ticks+first, m->ticks+i*m->fetches+start, n)) { o->origin[g] = (uint8_t)i; break; }
+        }
+    }
+    o->model = m;
+    return o;
+}
+
+/* Whether trial (at, grid) repeats one of its origin grid already scored in
+ * the window [low, high]: the same samples, ticks and bounds. */
+static int shifted_repeat(const sx_model *m, const sx_origins *o, int grid, int at,
+                          int low, int high, size_t n) {
+    int origin = o->origin[grid];
+    if (origin == grid) return 0;
+    int moved = at+o->first[grid]-o->first[origin];
+    return moved >= low && moved <= high && moved >= 0 && (size_t)(moved+m->fetches) <= n;
+}
+
 static int tried_timing(const sx_model *m, const sx_trial *trials, int index) {
     const sx_trial *q = &trials[index];
     const int16_t *ticks = m->ticks+q->model*m->fetches;
@@ -449,7 +496,7 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         w->known_mask[t]=mask;
         w->known_value[t]=value;
     }
-    uint32_t signatures[SX_TEMPLATES];
+    const sx_origins *origins=distinct?grid_origins(m):NULL;
     /* Several timing grids place the body in exactly the same samples.
      * The nine possible starts around this anchor then have the same gain
      * and quiet level. Only the preamble fit depends on the grid phase. */
@@ -460,17 +507,9 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         const int16_t *ticks=m->ticks+ph*m->fetches;
         int first=0,body=0,stop=0,pre_end=0;
         for (int k=1;k<m->fetches;k++) if(ticks[k]<ticks[k-1]) return -1;
-        if(distinct){
-            uint32_t hash=2166136261u;
-            for(int k=0;k<m->fetches;k++)hash=(hash^(uint16_t)ticks[k])*16777619u;
-            signatures[ph]=hash;
-            int duplicate=0;
-            for(int t=0;t<ph;t++)if(signatures[t]==hash){
-                const int16_t *other=m->ticks+t*m->fetches;
-                if(same_ticks(ticks,other,m->fetches)){duplicate=1;break;}
-            }
-            if(duplicate)continue;
-        }
+        /* Distinct timings skip a grid that repeats an earlier one at the same
+         * start, and a moved copy at a start already scored below. */
+        if(distinct && origins->origin[ph]!=ph && origins->first[ph]==origins->first[origins->origin[ph]]) continue;
         while (first<m->fetches && ticks[first]<0) first++;
         /* The saved prefix includes five DF17 bits. A bench word shares
          * the actual eight-microsecond preamble only. */
@@ -492,6 +531,7 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
             }
             int floor=floors[slot], gain=gains[slot];
             if(gain<=51) continue;
+            if(distinct && shifted_repeat(m,origins,ph,at,low,anchor+4,n)) continue;
             int32_t error=0;
             for(int k=first;k<pre_end;k++) {
                 int x=64*(ratio_at(m,floor,raw[at+k])-256)/gain-m->pre[ticks[k]];

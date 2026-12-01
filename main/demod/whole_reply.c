@@ -17,15 +17,6 @@ static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
     best[i] = (Fit){trial, cost};
 }
 
-/* The 72 stored timing grids include duplicates. At a fixed sample offset
- * two identical grids predict the same waveform, so evaluate it once. */
-static bool duplicate_grid(const sx_model *m, int grid) {
-    const int16_t *ticks = m->ticks + grid*m->fetches;
-    for (int i = 0; i < grid; i++)
-        if (same_ticks(ticks, m->ticks + i*m->fetches, m->fetches)) return true;
-    return false;
-}
-
 /* If two fits give different valid messages, report an ambiguous trace. */
 static bool agree(uint8_t result[14], const uint8_t word[14], bool *found) {
     if (*found && memcmp(result, word, 14)) return false;
@@ -46,16 +37,20 @@ static int fit_whole_reply(const uint8_t raw[SAMPLES], int anchor, uint8_t resul
     int used = 0;
     bool found = false;
     uint8_t word[14];
+    const sx_origins *origins = grid_origins(m);
+    const int low = anchor-SAMPLE_RADIUS, high = anchor+(LEAN ? 1 : SAMPLE_RADIUS);
     for (int grid = 0; grid < m->templates; grid++) {
-        if (duplicate_grid(m, grid)) continue;
+        /* An exact repeat of an earlier grid, or a moved one (see grid_origins). */
+        if (origins->origin[grid] != grid && origins->first[grid] == origins->first[origins->origin[grid]]) continue;
         const int16_t *ticks = m->ticks + grid*m->fetches;
         int first = 0, prefix = 0, body = 0, stop = 0;
         while (ticks[first] < 0) first++;
         while (ticks[prefix] < 13*SX_PHASES) prefix++;
         while (ticks[body] < 8*SX_PHASES) body++;
         while (ticks[stop] < 120*SX_PHASES) stop++;
-        for (int at = anchor-SAMPLE_RADIUS; at <= anchor+(LEAN ? 1 : SAMPLE_RADIUS); at++) {
+        for (int at = low; at <= high; at++) {
             if (at < 0 || at+m->fetches > SAMPLES || at+stop+13 > SAMPLES) continue;
+            if (shifted_repeat(m, origins, grid, at, low, high, SAMPLES)) continue;
             int floor = quiet(raw+at+stop), sum = 0;
             for (int k = body; k < stop; k++) sum += ratio_at(m, floor, raw[at+k]);
             int gain = sum/(stop-body)-256;
