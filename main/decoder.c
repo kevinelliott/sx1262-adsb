@@ -159,11 +159,29 @@ static bool accept(Result *r, int rank, const char *method, int df) {
     return true;
 }
 
+/* Tries and hits per model, whole-reply fit and deferred stage, for the
+ * "perf" command: which searches actually pay for their time in the field. */
+enum { HIT_WHOLE = 5, HIT_IDLE = 6, HIT_SLOTS = HIT_IDLE+7 };
+static uint32_t hit_tries[HIT_SLOTS], hit_found[HIT_SLOTS];
+static void count_hit(int slot, bool found) { hit_tries[slot]++; hit_found[slot] += found; }
+
+void decoder_hits(char *out, size_t capacity) {
+    static const char *names[HIT_SLOTS] = {"rf","reg","1090","fast","short","whole",
+        "d_whole","d_1090","d_rf","d_header","d_residual","d_repeat","d_done"};
+    size_t used = snprintf(out,capacity,"SXHITS");
+    for (int i = 0; i < HIT_SLOTS && used < capacity; i++)
+        if (hit_tries[i]) used += snprintf(out+used,capacity-used," %s=%lu/%lu",names[i],
+                                           (unsigned long)hit_found[i],(unsigned long)hit_tries[i]);
+    if (used < capacity) snprintf(out+used,capacity-used,"\n");
+}
+
 static bool try_model(Result *r, int which) {
     Response m = models[which];
     int rank = sx_decode_latch(r->capture.raw,SAMPLES,r->anchor,m.table,m.size,
                                work,sizeof(*work),r->word);
-    return accept(r,rank,m.name,17);
+    bool ok = accept(r,rank,m.name,17);
+    count_hit(which,ok);
+    return ok;
 }
 
 bool decoder_self_test(void) {
@@ -171,11 +189,13 @@ bool decoder_self_test(void) {
     candidate_t candidates[12];
     memcpy(r.capture.raw,garden_raw,SAMPLES);
     int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
-    for (int i = 0; i < n; i++) {
+    bool passed = false;
+    for (int i = 0; i < n && !passed; i++) {
         r.anchor = candidates[i].sample;
-        if (try_model(&r,RF) && !memcmp(r.word,garden_word,sizeof(garden_word))) return true;
+        passed = try_model(&r,RF) && !memcmp(r.word,garden_word,sizeof(garden_word));
     }
-    return false;
+    memset(hit_tries,0,sizeof(hit_tries)); memset(hit_found,0,sizeof(hit_found));
+    return passed;
 }
 
 /* Fixed-work timing for A/B comparisons that do not depend on traffic.
@@ -186,6 +206,8 @@ void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us
     candidate_t candidates[12];
     int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
     Result r = {0};
+    uint32_t tries[HIT_SLOTS], found[HIT_SLOTS];  /* Keep field counts clean. */
+    memcpy(tries,hit_tries,sizeof(tries)); memcpy(found,hit_found,sizeof(found));
     *good_us = *bad_us = 0;
     for (unsigned rep = 0; rep < reps; rep++) {
         memcpy(r.capture.raw,garden_raw,SAMPLES);
@@ -207,6 +229,7 @@ void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us
         }
         *bad_us += clock_us()-t;
     }
+    memcpy(hit_tries,tries,sizeof(tries)); memcpy(hit_found,found,sizeof(found));
 }
 
 static void position(Result *r, candidate_t p) {
@@ -589,6 +612,7 @@ static bool idle_step(int64_t now_ms) {
     case FIT_DONE:
         break;
     }
+    count_hit(HIT_IDLE+stage,ok);
     if (ok) {
         for (int i = 0; i < 16; i++)
             if (family[i].capture.block == r->capture.block) family[i].length = 0;
@@ -653,6 +677,7 @@ void decoder_capture(const Capture *c) {
         if (!found && burst_rise(&r) >= 14*128) {
             tried_whole = true;
             found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
+            count_hit(HIT_WHOLE,found);
         }
         found = found || try_model(&r,RF) || try_model(&r,REG);
         PROF_MARK(P_BEST);

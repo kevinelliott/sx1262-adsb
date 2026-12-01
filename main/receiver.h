@@ -44,6 +44,8 @@ bool decoder_idle(int64_t now_ms);
 unsigned decoder_evictions(void);
 /* SXPROF line with time per decoder stage; empty unless built with DECODER_PROFILE. */
 void decoder_profile(char *out, size_t capacity);
+/* "SXHITS name=found/tried ..." for each decode method used so far. */
+void decoder_hits(char *out, size_t capacity);
 /* Fixed-work decode timing; call from the decoder task only. */
 void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us, uint32_t *bad_us);
 void decoder_set_bench(bool on);   /* Look for DF2 bench test words. */

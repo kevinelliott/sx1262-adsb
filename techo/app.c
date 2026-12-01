@@ -220,6 +220,8 @@ static void decoder_task(void *arg) {
     bool ok=decoder_init(publish) && decoder_self_test();
     atomic_store(&decoder_ok,ok?1:-1);
     Capture c;
+    enum { IDLE_EVERY=4 };
+    unsigned since_idle=0;
     for (;;) {
         if (ok && atomic_exchange(&timing_wanted,false)) {
             uint32_t good,bad; char msg[96];
@@ -234,7 +236,12 @@ static void decoder_task(void *arg) {
         if (!ok) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             vTaskDelay(pdMS_TO_TICKS(100));
-        } else if (xQueueReceive(captures,&c,0)) decode_timed(&c);
+        } else if (xQueueReceive(captures,&c,0)) {
+            decode_timed(&c);
+            /* A busy queue never empties, so deferred fits would never run.
+             * Give them one step after every few fresh captures. */
+            if (++since_idle>=IDLE_EVERY) { since_idle=0; decoder_idle(now); }
+        }
         else if (!decoder_idle(now)) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             atomic_fetch_add(&idle_polls,1);
@@ -366,6 +373,8 @@ static void console(const Page *last_page) {
             board_print(msg);
             char prof[256];
             decoder_profile(prof,sizeof(prof));
+            board_print(prof);
+            decoder_hits(prof,sizeof(prof));
             board_print(prof);
         }
         else if (!strcmp(line,"paper")) board_paper_status();
