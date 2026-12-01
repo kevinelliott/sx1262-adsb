@@ -9,6 +9,7 @@
  * once a second) and the connection interval long to keep those short. */
 #include <Arduino.h>
 #include <bluefruit.h>
+#include <InternalFileSystem.h>
 #include "board.h"
 
 static BLEUart uart;
@@ -18,6 +19,10 @@ static bool started;
 void ble_begin(void) {
     Bluefruit.autoConnLed(false);
     if (!Bluefruit.begin(1,0)) return;
+    /* begin() creates /adafruit/bond_prph and bond_cntr for pairing keys.
+     * Each littlefs directory takes two of the journal's seven 4 KiB blocks,
+     * leaving it no room. The UART service needs no pairing, so remove them. */
+    InternalFS.rmdir_r("/adafruit");
     Bluefruit.setTxPower(0);
     /* A stable name per board: the last four hex digits of its device ID. */
     char name[20];
