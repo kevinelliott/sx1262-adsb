@@ -423,11 +423,17 @@ static int first_tick(const sx_model *m, int grid) {
     return first;
 }
 
+/* The T-Echo decodes with few models and has little RAM: 148 bytes each. */
+#ifdef DECODER_LEAN
+#define SX_ORIGIN_MODELS 4
+#else
+#define SX_ORIGIN_MODELS 8
+#endif
 static const sx_origins *grid_origins(const sx_model *m) {
-    static sx_origins cache[8];
+    static sx_origins cache[SX_ORIGIN_MODELS];
     static unsigned next;
-    for (unsigned i = 0; i < 8; i++) if (cache[i].model == m) return &cache[i];
-    sx_origins *o = &cache[next++ & 7];
+    for (unsigned i = 0; i < SX_ORIGIN_MODELS; i++) if (cache[i].model == m) return &cache[i];
+    sx_origins *o = &cache[next++ % SX_ORIGIN_MODELS];
     for (int g = 0; g < SX_TEMPLATES; g++) {
         const int16_t *ticks = m->ticks+g*m->fetches;
         int first = first_tick(m, g);
