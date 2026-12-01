@@ -4,6 +4,10 @@
 #include "display.h"
 #include "font8x8.h"
 #include "driver/i2c.h"
+#include "driver/gpio.h"
+#include "board_esp.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -16,7 +20,20 @@ static esp_err_t send(const uint8_t *bytes, size_t count) {
 }
 
 esp_err_t display_init(void) {
-    i2c_config_t cfg = {.mode=I2C_MODE_MASTER,.sda_io_num=18,.scl_io_num=17,
+    /* Heltec boards power the panel through Vext and hold it in reset. */
+    if (VEXT>=0) {
+        gpio_set_direction(VEXT,GPIO_MODE_OUTPUT);
+        gpio_set_level(VEXT,0);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (OLED_RESET>=0) {
+        gpio_set_direction(OLED_RESET,GPIO_MODE_OUTPUT);
+        gpio_set_level(OLED_RESET,0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        gpio_set_level(OLED_RESET,1);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    i2c_config_t cfg = {.mode=I2C_MODE_MASTER,.sda_io_num=OLED_SDA,.scl_io_num=OLED_SCL,
         .sda_pullup_en=true,.scl_pullup_en=true,.master.clk_speed=400000};
     esp_err_t err = i2c_param_config(bus,&cfg);
     if (err==ESP_OK) err = i2c_driver_install(bus,cfg.mode,0,0,0);
