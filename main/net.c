@@ -71,7 +71,9 @@ static void drop(int *sock) {
 static void send_all(int *sock, const char *line, size_t length) {
     if (*sock<0) return;
     int sent=send(*sock,line,length,MSG_DONTWAIT);
-    if (sent<0 && errno!=EAGAIN && errno!=EWOULDBLOCK) drop(sock);
+    /* A full buffer skips the frame. A partial send would leave half a line
+     * that the next frame runs into, so close that client: readsb reconnects. */
+    if (sent<0 ? errno!=EAGAIN && errno!=EWOULDBLOCK : (size_t)sent<length) drop(sock);
 }
 
 void net_publish(const char *line, size_t length) {
@@ -172,7 +174,12 @@ bool net_command(const char *line) {
     if (strcmp(line,"wifi") && !after(line,"wifi ")) return false;
     if ((v=after(line,"wifi ssid "))) { strlcpy(ssid,v,sizeof(ssid)); }
     else if ((v=after(line,"wifi pass "))) { strlcpy(pass,v,sizeof(pass)); }
-    else if (!strcmp(line,"wifi push off")) { push_host[0]=0; push_port=0; }
+    else if (!strcmp(line,"wifi push off")) {
+        push_host[0]=0; push_port=0;
+        if (started) {
+            xSemaphoreTake(lock,portMAX_DELAY); drop(&push_sock); atomic_store(&push_up,false); xSemaphoreGive(lock);
+        }
+    }
     else if ((v=after(line,"wifi push "))) {
         const char *colon=strrchr(v,':');
         unsigned port=colon?strtoul(colon+1,NULL,10):30001;

@@ -68,6 +68,7 @@ class Hub:
 
     async def push(self, host: str, port: int):
         while True:
+            writer = None
             try:
                 reader, writer = await asyncio.open_connection(host, port)
                 log.info("pushing to %s:%d", host, port)
@@ -76,7 +77,11 @@ class Hub:
             except OSError as err:
                 log.warning("upstream %s:%d: %s", host, port, err)
             finally:
-                self.clients = {w for w in self.clients if not w.is_closing()}
+                # EOF from upstream does not close our side: drop it ourselves
+                # so reconnects do not pile up half-open writers.
+                if writer is not None:
+                    self.clients.discard(writer)
+                    writer.close()
             await asyncio.sleep(5)
 
 
