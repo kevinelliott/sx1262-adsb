@@ -15,3 +15,6 @@ CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 # The radio and field tasks own core 0. Keep WiFi and lwIP on core 1.
 CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_1=y
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU1=y
+
+# The mdns component would otherwise pull in the console component.
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
