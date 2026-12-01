@@ -20,5 +20,5 @@ cp -R "$root/main/demod" "$root/main/vendor" "$sketch/"
 (cd "$sketch" && cmake -P "$root/models/assets.cmake")
 version=${FIRMWARE_VERSION:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}
 arduino-cli compile --fqbn adafruit:nrf52:pca10056 --libraries "$libs/lib" \
-    --build-path "$out/obj" --build-property "compiler.c.extra_flags=-DMAX_PENDING=12 -DDECODER_PROFILE -DDECODER_BENCH_DEFAULT=0 -DFIRMWARE_VERSION=\"$version\" -I\"$sketch\"" "$sketch"
+    --build-path "$out/obj" --build-property "compiler.c.extra_flags=-DMAX_PENDING=12 -DDECODER_PROFILE -DDECODER_LEAN -DDECODER_BENCH_DEFAULT=0 -DFIRMWARE_VERSION=\"$version\" -I\"$sketch\"" "$sketch"
 python3 "$root/techo/uf2.py" "$out/obj/techo.ino.hex" "$out/techo-adsb.uf2"
