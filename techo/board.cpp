@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <Adafruit_TinyUSB.h>
+#include <nrf_soc.h>
+#include <nrf_sdm.h>
 #include "board.h"
 extern "C" {
 #include "radio_bus.h"
@@ -71,7 +73,12 @@ void board_sleep(void) {
     /* System OFF wakes through reset. Our user button is also the factory
      * bootloader's DFU button. Its one-shot SKIP cookie tells it to run the
      * receiver even if the user is still pressing that button on wake. */
-    NRF_POWER->GPREGRET=0x6d;
+    /* POWER is a restricted peripheral once Bluetooth has enabled the
+     * SoftDevice, so write the cookie through its API in that case. */
+    uint8_t sd_on=0;
+    sd_softdevice_is_enabled(&sd_on);
+    if (sd_on) { sd_power_gpregret_clr(0,0xff); sd_power_gpregret_set(0,0x6d); }
+    else NRF_POWER->GPREGRET=0x6d;
     systemOff(BUTTON,LOW);            /* Also arms the side button's pull-up and SENSE. */
     for (;;) __WFE();                 /* SYSTEMOFF can return under a hardware debugger. */
 }
