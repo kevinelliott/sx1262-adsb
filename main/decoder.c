@@ -460,9 +460,11 @@ static bool try_family(Result *r, candidate_t *positions, int n, bool hint) {
     return false;
 }
 
-static void defer(Result *r) {
+/* How far the reply body rises above the quieter side of it, in 1/128 dB
+ * per sample summed over 128 samples. -1 when the reply runs off the edge. */
+static int burst_rise(const Result *r) {
     int at = r->anchor;
-    if (at < 12 || at+173 > SAMPLES) return;
+    if (at < 12 || at+173 > SAMPLES) return -1;
     const uint8_t *raw = r->capture.raw;
     int before = 0, after = 0, body = 0;
     for (int i = 0; i < 8; i++) {
@@ -470,7 +472,12 @@ static void defer(Result *r) {
         after += raw[at+165+i];
     }
     for (int i = 16; i < 144; i++) body += raw[at+i];
-    int rise = 16*(before<after ? before : after)-body;
+    return 16*(before<after ? before : after)-body;
+}
+
+/* tried_whole: the fresh pass already ran the whole-reply fit here. */
+static void defer(Result *r, bool tried_whole) {
+    int rise = burst_rise(r);
     if (rise < 6*128) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
@@ -480,7 +487,8 @@ static void defer(Result *r) {
     Pending *p = &pending[(head+count++)%MAX_PENDING];
     p->r = *r;
     p->strong = rise >= 14*128;
-    p->stage = p->strong ? FIT_WHOLE : rise >= 12*128 ? FIT_HEADER : FIT_REPEAT;
+    p->stage = p->strong ? (tried_whole ? FIT_1090 : FIT_WHOLE) :
+               rise >= 12*128 ? FIT_HEADER : FIT_REPEAT;
 }
 
 unsigned decoder_evictions(void) {
@@ -604,10 +612,18 @@ void decoder_capture(const Capture *c) {
      * first. A good match here saves several full-frame trellis searches. */
     for (int i = 0; i < n; i++)
         if (positions[i].score > best.score) best = positions[i];
+    /* A strong burst that the two 1090 MHz responses miss is most often a
+     * timing error that the whole-reply fit fixes. Do that fit now: on a busy
+     * T-Echo the queue rarely empties, so a deferred fit seldom gets its turn. */
+    bool tried_whole = false;
     if (n) {
         position(&r,best);
-        bool found = try_model(&r,BAND1090) || try_model(&r,FAST1090) ||
-                     try_model(&r,RF) || try_model(&r,REG);
+        bool found = try_model(&r,BAND1090) || try_model(&r,FAST1090);
+        if (!found && burst_rise(&r) >= 14*128) {
+            tried_whole = true;
+            found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
+        }
+        found = found || try_model(&r,RF) || try_model(&r,REG);
         PROF_MARK(P_BEST);
         if (found) goto independent;
     }
@@ -643,7 +659,7 @@ void decoder_capture(const Capture *c) {
     PROF_MARK(P_TEST);
     position(&r,best);
     r.length = 0;
-    if (n) defer(&r);
+    if (n) defer(&r,tried_whole);
     goto done;
 independent:
     remember(&r);
