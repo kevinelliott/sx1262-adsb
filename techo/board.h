@@ -27,6 +27,7 @@ bool journal_dial(uint32_t hz);
 bool journal_save(const Result *r, uint32_t boot, unsigned tests);
 bool journal_clear(void);
 bool journal_dump(void);
+void journal_report(bool mounted);
 /* Bluetooth LE (Nordic UART Service). ble_state: 0 off, 1 advertising, 2 connected. */
 void ble_begin(void);
 int ble_state(void);

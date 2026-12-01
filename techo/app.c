@@ -306,6 +306,7 @@ static void console(const Page *last_page) {
             free(bench);
             bench=NULL;
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
+        else if (!strcmp(line,"fs")) journal_report(mounted);
         else if (!strcmp(line,"paper")) board_paper_status();
         else if (!strcmp(line,"paper clean")) { cleaning++; redraw=true; }
         else if (!strcmp(line,"bootloader")) board_bootloader();
