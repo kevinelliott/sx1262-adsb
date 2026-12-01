@@ -178,6 +178,37 @@ bool decoder_self_test(void) {
     return false;
 }
 
+/* Fixed-work timing for A/B comparisons that do not depend on traffic.
+ * Decode the built-in garden reply once cleanly, then with its payload
+ * damaged so every timing and the whole list search run and fail, as for
+ * an undecodable burst. Run from the decoder's own task: it uses `work`. */
+void decoder_bench(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us, uint32_t *bad_us) {
+    candidate_t candidates[12];
+    int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
+    Result r = {0};
+    *good_us = *bad_us = 0;
+    for (unsigned rep = 0; rep < reps; rep++) {
+        memcpy(r.capture.raw,garden_raw,SAMPLES);
+        uint32_t t = clock_us();
+        for (int i = 0; i < n; i++) {
+            r.anchor = candidates[i].sample;
+            if (try_model(&r,RF)) break;
+        }
+        *good_us += clock_us()-t;
+        /* Swap a run of payload samples well inside the reply. */
+        for (int k = 0; k < 24; k += 2) {
+            int a = candidates[0].sample+80+k;
+            if (a+1 < SAMPLES) { uint8_t v = r.capture.raw[a]; r.capture.raw[a] = r.capture.raw[a+1]; r.capture.raw[a+1] = v; }
+        }
+        t = clock_us();
+        for (int i = 0; i < n; i++) {
+            r.anchor = candidates[i].sample;
+            if (try_model(&r,RF)) break;
+        }
+        *bad_us += clock_us()-t;
+    }
+}
+
 static void position(Result *r, candidate_t p) {
     r->anchor = p.sample;
     r->score = p.score;
