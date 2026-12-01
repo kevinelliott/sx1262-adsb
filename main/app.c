@@ -203,13 +203,26 @@ static void report(const Result *r) {
     if (xQueueSend(results,r,r->length?portMAX_DELAY:0)==pdTRUE) last_report=now;
 }
 
+/* Decoder cost, for the "perf" command (same fields as the T-Echo). */
+static atomic_uint decoded, decode_us_max;
+static uint64_t decode_us_total;
+static portMUX_TYPE decode_lock=portMUX_INITIALIZER_UNLOCKED;
+static void decode_timed(const Capture *c) {
+    int64_t start=esp_timer_get_time();
+    decoder_capture(c);
+    unsigned took=(unsigned)(esp_timer_get_time()-start);
+    atomic_fetch_add(&decoded,1);
+    portENTER_CRITICAL(&decode_lock); decode_us_total+=took; portEXIT_CRITICAL(&decode_lock);
+    if (took>atomic_load(&decode_us_max)) atomic_store(&decode_us_max,took);
+}
+
 static void decode_task(void *unused) {
     Capture c;
     while (true) {
-        if (xQueueReceive(captures,&c,0)) decoder_capture(&c);
+        if (xQueueReceive(captures,&c,0)) decode_timed(&c);
         else if (!decoder_idle(now_ms())) {
             atomic_fetch_add(&idle_polls,1);
-            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decoder_capture(&c);
+            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decode_timed(&c);
         }
         atomic_store(&deferred,decoder_evictions());
         vTaskDelay(1);  /* Let this core's idle task run even in dense traffic. */
@@ -309,6 +322,15 @@ static void console(bool screen_ok) {
             }
             else if (net_command(line)) {}
             else if (!strcmp(line,"info")) net_info();
+            else if (!strcmp(line,"perf")) {
+                unsigned n=atomic_load(&decoded);
+                portENTER_CRITICAL(&decode_lock); uint64_t total=decode_us_total; portEXIT_CRITICAL(&decode_lock);
+                printf("SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lld\n",
+                       n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(long long)now_ms());
+                static char prof[320];
+                decoder_profile(prof,sizeof(prof)); fputs(prof,stdout);
+                decoder_hits(prof,sizeof(prof)); fputs(prof,stdout);
+            }
             else if (!strcmp(line,"status")) {
                 char wifi[96]="";
                 net_status(wifi,sizeof(wifi));
