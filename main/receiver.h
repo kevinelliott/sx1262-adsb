@@ -44,6 +44,8 @@ bool decoder_idle(int64_t now_ms);
 unsigned decoder_evictions(void);
 /* SXPROF line with time per decoder stage; empty unless built with DECODER_PROFILE. */
 void decoder_profile(char *out, size_t capacity);
+void decoder_set_bench(bool on);   /* Look for DF2 bench test words. */
+bool decoder_bench(void);
 uint32_t modes_crc(const uint8_t *word, size_t length);
 
 char *receiver_decimal(int64_t value, char buffer[22]);

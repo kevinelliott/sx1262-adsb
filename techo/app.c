@@ -339,10 +339,15 @@ static void console(const Page *last_page) {
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
         else if (!strcmp(line,"fs")) journal_report(mounted);
         else if (!strcmp(line,"mem")) memory_report();
+        else if (!strcmp(line,"bench on")) { decoder_set_bench(true); board_print("SXBENCH on\n"); }
+        else if (!strcmp(line,"bench off")) { decoder_set_bench(false); board_print("SXBENCH off\n"); }
         else if (!strcmp(line,"info")) {
             char msg[128];
-            snprintf(msg,sizeof(msg),"SXINFO board=techo version=%s id=%016llx chip=nrf52840 wifi=0 ble=%d\n",
-                     FIRMWARE_VERSION,(unsigned long long)board_device_id(),ble_state()>0);
+            /* newlib-nano printf has no %llx: print the ID as two halves. */
+            uint64_t id=board_device_id();
+            snprintf(msg,sizeof(msg),"SXINFO board=techo version=%s id=%08lx%08lx chip=nrf52840 wifi=0 ble=%d bench=%d\n",
+                     FIRMWARE_VERSION,(unsigned long)(id>>32),(unsigned long)(id&0xffffffffu),
+                     ble_state()>0?1:0,decoder_bench()?1:0);
             board_print(msg); ble_print(msg);
         }
         else if (!strcmp(line,"perf")) {

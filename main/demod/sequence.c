@@ -215,29 +215,60 @@ static int decode_one(const uint8_t *raw,const sx_model *m,sx_workspace *w,
         } else if(begin==j) {
             memset(branch,0,sizeof(branch));
         } else {
-            const int16_t *expected=m->expected[ticks[begin]-start][edge];
-            for(int s=0;s<128;s++) {
-                int error=w->obs[begin]-expected[s];
-                branch[s]=error*error;
-            }
-            for(int k=begin+1;k<j;k++) {
-                expected=m->expected[ticks[k]-start][edge];
+            /* Most bits hold one to three readings. Keep each state's sum in a
+             * register across them instead of storing branch[] once per
+             * reading: on the 64 MHz T-Echo this loop is most of the decode. */
+            const int count=j-begin;
+            const int16_t *e0=m->expected[ticks[begin]-start][edge];
+            const int o0=w->obs[begin];
+            if(count==1) {
+                for(int s=0;s<128;s++) { int d=o0-e0[s]; branch[s]=d*d; }
+            } else if(count==2) {
+                const int16_t *e1=m->expected[ticks[begin+1]-start][edge];
+                const int o1=w->obs[begin+1];
                 for(int s=0;s<128;s++) {
-                    int error=w->obs[k]-expected[s];
-                    branch[s]+=error*error;
+                    int d0=o0-e0[s], d1=o1-e1[s];
+                    branch[s]=d0*d0+d1*d1;
+                }
+            } else {
+                const int16_t *e1=m->expected[ticks[begin+1]-start][edge];
+                const int16_t *e2=m->expected[ticks[begin+2]-start][edge];
+                const int o1=w->obs[begin+1], o2=w->obs[begin+2];
+                for(int s=0;s<128;s++) {
+                    int d0=o0-e0[s], d1=o1-e1[s], d2=o2-e2[s];
+                    branch[s]=d0*d0+d1*d1+d2*d2;
+                }
+                for(int k=begin+3;k<j;k++) {
+                    const int16_t *expected=m->expected[ticks[k]-start][edge];
+                    const int o=w->obs[k];
+                    for(int s=0;s<128;s++) { int d=o-expected[s]; branch[s]+=d*d; }
                 }
             }
         }
-        for (int state=0;state<64;state++) {
-            int a=old[state>>1]+branch[state],b=old[32+(state>>1)]+branch[state+64];
-            if(n<w->known_n){
-                int mask=w->known_mask[n],value=w->known_value[n];
-                if((state&mask)!=value)a=SX_INF;
-                if(((state+64)&mask)!=value)b=SX_INF;
+        uint8_t *decided=w->decisions[n];
+        if(n<w->known_n || alternatives) {
+            for (int state=0;state<64;state++) {
+                int a=old[state>>1]+branch[state],b=old[32+(state>>1)]+branch[state+64];
+                if(n<w->known_n){
+                    int mask=w->known_mask[n],value=w->known_value[n];
+                    if((state&mask)!=value)a=SX_INF;
+                    if(((state+64)&mask)!=value)b=SX_INF;
+                }
+                if(alternatives)alternatives->delta[n][state]=a>b?a-b:b-a;
+                decided[state]=(uint8_t)(b<a);
+                next[state]=b<a?b:a;
             }
-            if(alternatives)alternatives->delta[n][state]=a>b?a-b:b-a;
-            w->decisions[n][state]=(uint8_t)(b<a);
-            next[state]=b<a?b:a;
+        } else {
+            /* Past the known header bits, without alternatives: the plain
+             * add-compare-select, two states per pass sharing one parent pair. */
+            for (int half=0;half<32;half++) {
+                const int lo=old[half], hi=old[32+half];
+                const int s0=2*half, s1=s0+1;
+                int a=lo+branch[s0], b=hi+branch[s0+64];
+                decided[s0]=(uint8_t)(b<a); next[s0]=b<a?b:a;
+                a=lo+branch[s1]; b=hi+branch[s1+64];
+                decided[s1]=(uint8_t)(b<a); next[s1]=b<a?b:a;
+            }
         }
     }
     int state=0;

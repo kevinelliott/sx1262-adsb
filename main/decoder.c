@@ -562,6 +562,16 @@ static bool idle_step(int64_t now_ms) {
     return true;
 }
 
+/* Bench test words (DF2) come only from a test transmitter on the bench.
+ * Looking for them costs about a quarter of decode time on the T-Echo, so
+ * that build starts with them off ("bench on" turns them back on). */
+#ifndef DECODER_BENCH_DEFAULT
+#define DECODER_BENCH_DEFAULT 1
+#endif
+static bool bench_words = DECODER_BENCH_DEFAULT;
+void decoder_set_bench(bool on) { bench_words = on; }
+bool decoder_bench(void) { return bench_words; }
+
 void decoder_capture(const Capture *c) {
     static uint32_t previous_hz;
     if (previous_hz!=c->dial_hz) {
@@ -623,7 +633,7 @@ void decoder_capture(const Capture *c) {
     bool family_hit = n && try_family(&r,positions,n,hint);
     PROF_MARK(P_FAMILY);
     if (family_hit) return;
-    int nf = sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500);
+    int nf = bench_words ? sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500) : 0;
     Response m = models[BAND1090];
     for (int i = 0; i < nf; i++) {
         position(&r,fixture[i]);
