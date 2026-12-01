@@ -353,6 +353,11 @@ static void console(const Page *last_page) {
             bench=NULL;
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
         else if (!strcmp(line,"fs")) journal_report(mounted);
+        else if (!strcmp(line,"fs format yes")) {
+            /* Refuse while mounted: other tasks may be writing the journal. */
+            if (mounted) board_print("SXERROR journal is mounted\n");
+            else { uint32_t hz=saved; mounted=journal_format(&hz); if (mounted) trace_ok=true; journal_report(mounted); }
+        }
         else if (!strcmp(line,"mem")) memory_report();
         else if (!strcmp(line,"bench on")) { decoder_set_bench(true); board_print("SXBENCH on\n"); }
         else if (!strcmp(line,"bench off")) { decoder_set_bench(false); board_print("SXBENCH off\n"); }

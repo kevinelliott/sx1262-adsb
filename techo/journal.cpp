@@ -83,6 +83,14 @@ static bool read_log(const char *path, bool dump) {
     return lfs_file_close(fs,&f)==0 && bytes==0;
 }
 
+/* "fs format yes": only for a journal that would not mount. Erases the
+ * 28 KiB region, including any records left in it, and starts it again. */
+bool journal_format(uint32_t *hz) {
+    problem="none"; problem_rc=0;
+    if (!InternalFS.format()) return fail("format",0);
+    return journal_begin(hz);
+}
+
 bool journal_begin(uint32_t *hz) {
     /* The stock begin() formats after a mount error. Only offer it a blank
      * region: an unreadable filesystem may contain somebody's field logs. */

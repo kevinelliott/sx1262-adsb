@@ -24,6 +24,7 @@ void board_paper_status(void);
 int board_getchar(void);
 void board_print(const char *text);
 bool journal_begin(uint32_t *dial);
+bool journal_format(uint32_t *dial);
 bool journal_dial(uint32_t hz);
 bool journal_save(const Result *r, uint32_t boot, unsigned tests);
 bool journal_clear(void);
