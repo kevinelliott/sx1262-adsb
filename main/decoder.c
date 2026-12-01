@@ -182,7 +182,7 @@ bool decoder_self_test(void) {
  * Decode the built-in garden reply once cleanly, then with its payload
  * damaged so every timing and the whole list search run and fail, as for
  * an undecodable burst. Run from the decoder's own task: it uses `work`. */
-void decoder_bench(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us, uint32_t *bad_us) {
+void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us, uint32_t *bad_us) {
     candidate_t candidates[12];
     int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
     Result r = {0};

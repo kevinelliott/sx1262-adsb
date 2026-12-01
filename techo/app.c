@@ -35,7 +35,7 @@ static atomic_int radio_error, decoder_ok;
 static atomic_uint decoded, decode_us_max;
 /* Cortex-M4 has no 64-bit atomics: guard the total with a critical section. */
 static uint64_t decode_us_total;
-static atomic_bool ready, watching, painted, bench_wanted;
+static atomic_bool ready, watching, painted, timing_wanted;
 static Scope scope;
 static uint32_t boot, saved=DEFAULT_HZ;
 static bool mounted, trace_ok=true;
@@ -221,10 +221,10 @@ static void decoder_task(void *arg) {
     atomic_store(&decoder_ok,ok?1:-1);
     Capture c;
     for (;;) {
-        if (ok && atomic_exchange(&bench_wanted,false)) {
+        if (ok && atomic_exchange(&timing_wanted,false)) {
             uint32_t good,bad; char msg[96];
-            decoder_bench(5,radio_clock_us,&good,&bad);
-            snprintf(msg,sizeof(msg),"SXBENCH reps=5 good_us=%lu bad_us=%lu\n",(unsigned long)(good/5),(unsigned long)(bad/5));
+            decoder_timing(5,radio_clock_us,&good,&bad);
+            snprintf(msg,sizeof(msg),"SXTIMING reps=5 good_us=%lu bad_us=%lu\n",(unsigned long)(good/5),(unsigned long)(bad/5));
             board_print(msg);
         }
         /* Once the producer is stopped, this pass can safely certify that
@@ -356,7 +356,7 @@ static void console(const Page *last_page) {
                      ble_state()>0?1:0,decoder_bench()?1:0);
             board_print(msg); ble_print(msg);
         }
-        else if (!strcmp(line,"bench")) atomic_store(&bench_wanted,true);
+        else if (!strcmp(line,"timing")) atomic_store(&timing_wanted,true);
         else if (!strcmp(line,"perf")) {
             unsigned n=atomic_load(&decoded);
             taskENTER_CRITICAL(); uint64_t total=decode_us_total; taskEXIT_CRITICAL();
