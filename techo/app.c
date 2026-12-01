@@ -220,7 +220,9 @@ static void decoder_task(void *arg) {
     bool ok=decoder_init(publish) && decoder_self_test();
     atomic_store(&decoder_ok,ok?1:-1);
     Capture c;
-    enum { IDLE_EVERY=4 };
+    /* Field counts on 54149f2: a deferred step every 4th capture cost 98
+     * decoder-seconds per frame found, against 4-15 for fresh captures. */
+    enum { IDLE_EVERY=16 };
     unsigned since_idle=0;
     for (;;) {
         if (ok && atomic_exchange(&timing_wanted,false)) {

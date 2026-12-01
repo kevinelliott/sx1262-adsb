@@ -14,14 +14,14 @@
 enum { P_PREAMBLE, P_BEST, P_OTHERS, P_HINT, P_FAMILY, P_TEST, P_IDLE, P_STAGES };
 #ifdef DECODER_PROFILE
 #include "radio_bus.h"
-static uint32_t prof_us[P_STAGES], prof_calls[P_STAGES], prof_positions, prof_captures;
+static uint64_t prof_us[P_STAGES]; static uint32_t prof_calls[P_STAGES], prof_positions, prof_captures;
 #define PROF_START() uint32_t prof_t=radio_clock_us()
 #define PROF_MARK(stage) do { uint32_t now_=radio_clock_us(); prof_us[stage]+=now_-prof_t; prof_calls[stage]++; prof_t=now_; } while (0)
 void decoder_profile(char *out, size_t capacity) {
     static const char *names[P_STAGES]={"preamble","best","others","hint","family","test","idle"};
     size_t used=snprintf(out,capacity,"SXPROF captures=%lu positions=%lu",(unsigned long)prof_captures,(unsigned long)prof_positions);
     for (int i=0;i<P_STAGES && used<capacity;i++)
-        used+=snprintf(out+used,capacity-used," %s_ms=%lu/%lu",names[i],(unsigned long)(prof_us[i]/1000),(unsigned long)prof_calls[i]);
+        used+=snprintf(out+used,capacity-used," %s_ms=%lu/%lu",names[i],(unsigned long)(prof_us[i]/1000u),(unsigned long)prof_calls[i]);
     if (used<capacity) snprintf(out+used,capacity-used,"\n");
 }
 #else
@@ -161,8 +161,10 @@ static bool accept(Result *r, int rank, const char *method, int df) {
 
 /* Tries and hits per model, whole-reply fit and deferred stage, for the
  * "perf" command: which searches actually pay for their time in the field. */
-enum { HIT_WHOLE = 5, HIT_IDLE = 6, HIT_SLOTS = HIT_IDLE+7 };
-static uint32_t hit_tries[HIT_SLOTS], hit_found[HIT_SLOTS], hit_us[HIT_SLOTS];
+enum { HIT_WHOLE = 5, HIT_FAMILY = 6, HIT_HINT = 7, HIT_IDLE = 8, HIT_SLOTS = HIT_IDLE+7 };
+/* 64-bit time: a 32-bit microsecond total wraps after 72 minutes. */
+static uint32_t hit_tries[HIT_SLOTS], hit_found[HIT_SLOTS];
+static uint64_t hit_us[HIT_SLOTS];
 #ifdef DECODER_PROFILE
 #define HIT_START() uint32_t hit_t0 = radio_clock_us()
 #define HIT_TIME(slot) (hit_us[slot] += radio_clock_us()-hit_t0)
@@ -183,13 +185,13 @@ enum { LEAN = 0 };
 #endif
 
 void decoder_hits(char *out, size_t capacity) {
-    static const char *names[HIT_SLOTS] = {"rf","reg","1090","fast","short","whole",
+    static const char *names[HIT_SLOTS] = {"rf","reg","1090","fast","short","whole","family","hint",
         "d_whole","d_1090","d_rf","d_header","d_residual","d_repeat","d_done"};
     size_t used = snprintf(out,capacity,"SXHITS");
     for (int i = 0; i < HIT_SLOTS && used < capacity; i++)
         if (hit_tries[i]) used += snprintf(out+used,capacity-used," %s=%lu/%lu/%lums",names[i],
                                            (unsigned long)hit_found[i],(unsigned long)hit_tries[i],
-                                           (unsigned long)(hit_us[i]/1000));
+                                           (unsigned long)(hit_us[i]/1000u));
     if (used < capacity) snprintf(out+used,capacity-used,"\n");
 }
 
@@ -226,7 +228,7 @@ void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us
     candidate_t candidates[12];
     int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
     Result r = {0};
-    uint32_t tries[HIT_SLOTS], found[HIT_SLOTS], spent[HIT_SLOTS];  /* Keep field counts clean. */
+    uint32_t tries[HIT_SLOTS], found[HIT_SLOTS]; uint64_t spent[HIT_SLOTS];  /* Keep field counts clean. */
     memcpy(tries,hit_tries,sizeof(tries)); memcpy(found,hit_found,sizeof(found)); memcpy(spent,hit_us,sizeof(spent));
     *good_us = *bad_us = 0;
     for (unsigned rep = 0; rep < reps; rep++) {
@@ -514,7 +516,17 @@ static void check_short(int64_t now) {
     confirm_family();
 }
 
+static bool try_family_search(Result *r, candidate_t *positions, int n, bool hint);
 static bool try_family(Result *r, candidate_t *positions, int n, bool hint) {
+    HIT_START();
+    unsigned before = family_slot;
+    bool ok = try_family_search(r,positions,n,hint);
+    HIT_TIME(HIT_FAMILY);
+    count_hit(HIT_FAMILY,family_slot != before);
+    return ok;
+}
+
+static bool try_family_search(Result *r, candidate_t *positions, int n, bool hint) {
     Result found = {0};
     Response a = models[BAND1090], b = models[RF];
     for (int i = 0; i < n; i++) {
@@ -696,7 +708,9 @@ void decoder_capture(const Capture *c) {
     bool tried_whole = false;
     if (n) {
         position(&r,best);
-        bool found = try_model(&r,BAND1090) || try_model(&r,FAST1090);
+        /* T-Echo field counts: 1090 MHz costs 4 decoder-seconds per frame,
+         * whole-reply 6.5 and fast RSSI 15, so lean tries fast RSSI last. */
+        bool found = try_model(&r,BAND1090) || (!LEAN && try_model(&r,FAST1090));
         if (!found && burst_rise(&r) >= 14*128) {
             tried_whole = true;
             HIT_START();
@@ -704,7 +718,8 @@ void decoder_capture(const Capture *c) {
             HIT_TIME(HIT_WHOLE);
             count_hit(HIT_WHOLE,found);
         }
-        found = found || (!LEAN && (try_model(&r,RF) || try_model(&r,REG)));
+        found = found || (LEAN && try_model(&r,FAST1090)) ||
+                (!LEAN && (try_model(&r,RF) || try_model(&r,REG)));
         PROF_MARK(P_BEST);
         if (found) goto independent;
     }
@@ -719,12 +734,17 @@ void decoder_capture(const Capture *c) {
     PROF_MARK(P_OTHERS);
     if (hint) {
         Response m = models[REG];
+        HIT_START();
         for (int i = 0; i < n; i++) {
             position(&r,positions[i]);
             int rank = sx_decode_tracked(c->raw,SAMPLES,r.anchor,m.table,m.size,work,
                                          sizeof(*work),r.word,address_hint,7);
-            if (accept(&r,rank,"DF11-assisted",17)) { PROF_MARK(P_HINT); goto done; }
+            if (accept(&r,rank,"DF11-assisted",17)) {
+                HIT_TIME(HIT_HINT); count_hit(HIT_HINT,true);
+                PROF_MARK(P_HINT); goto done;
+            }
         }
+        HIT_TIME(HIT_HINT); count_hit(HIT_HINT,false);
         PROF_MARK(P_HINT);
     }
     bool family_hit = n && try_family(&r,positions,n,hint);
