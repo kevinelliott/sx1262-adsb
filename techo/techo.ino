@@ -5,5 +5,9 @@
 #include <Adafruit_GFX.h>
 #include "board.h"
 
-void setup() { board_begin(); techo_start(); }
+#include <bluefruit.h>
+
+/* Start the receiver tasks first so their memory is guaranteed, then the
+ * Bluetooth stack with what remains. A failed ble_begin leaves ble=0. */
+void setup() { board_begin(); techo_start(); ble_begin(); }
 void loop() { delay(1000); }

@@ -1,0 +1,54 @@
+/* Bluetooth LE output. The nRF52840's SoftDevice (S140, already present for
+ * the UF2 bootloader) runs the link, so the receiver only queues text. The
+ * Nordic UART Service carries the same "*<hex>;" lines as USB, which phones,
+ * Web Bluetooth and the Airframes apps read without pairing. USB console
+ * commands (status, tune, trigger) also work over this link.
+ *
+ * Capturing happens inside the SX1262. A Bluetooth event only delays the next
+ * SPI poll by a few hundred microseconds, so advertising stays slow (about
+ * once a second) and the connection interval long to keep those short. */
+#include <Arduino.h>
+#include <bluefruit.h>
+#include "board.h"
+
+static BLEUart uart;
+static BLEDis dis;
+static bool started;
+
+void ble_begin(void) {
+    Bluefruit.autoConnLed(false);
+    if (!Bluefruit.begin(1,0)) return;
+    Bluefruit.setTxPower(0);
+    /* A stable name per board: the last four hex digits of its device ID. */
+    char name[20];
+    snprintf(name,sizeof(name),"ADSB-TEcho-%04X",(unsigned)(NRF_FICR->DEVICEID[0]&0xffff));
+    Bluefruit.setName(name);
+    Bluefruit.Periph.setConnInterval(80,160);   /* 100-200 ms in 1.25 ms units. */
+    dis.setManufacturer("LilyGO");
+    dis.setModel("T-Echo SX1262 ADS-B");
+    dis.begin();
+    uart.begin();
+    Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
+    Bluefruit.Advertising.addTxPower();
+    Bluefruit.Advertising.addService(uart);
+    Bluefruit.ScanResponse.addName();
+    Bluefruit.Advertising.restartOnDisconnect(true);
+    Bluefruit.Advertising.setInterval(1600,1600); /* 1 s in 0.625 ms units. */
+    Bluefruit.Advertising.setFastTimeout(0);
+    Bluefruit.Advertising.start(0);
+    started=true;
+}
+
+int ble_state(void) {
+    if (!started) return 0;
+    return Bluefruit.connected() ? 2 : 1;
+}
+
+void ble_print(const char *text) {
+    if (started && Bluefruit.connected() && uart.notifyEnabled())
+        uart.write((const uint8_t *)text,strlen(text));
+}
+
+int ble_getchar(void) {
+    return started && uart.available() ? uart.read() : -1;
+}

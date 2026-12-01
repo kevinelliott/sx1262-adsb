@@ -75,7 +75,7 @@ void board_sleep(void) {
     systemOff(BUTTON,LOW);            /* Also arms the side button's pull-up and SENSE. */
     for (;;) __WFE();                 /* SYSTEMOFF can return under a hardware debugger. */
 }
-int board_getchar(void) { return Serial.available() ? Serial.read() : -1; }
+int board_getchar(void) { return Serial.available() ? Serial.read() : ble_getchar(); }
 void board_print(const char *text) { if (Serial) Serial.print(text); }
 
 int64_t uptime_ms(void) {

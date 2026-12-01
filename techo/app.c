@@ -3,6 +3,7 @@
 #include "board.h"
 #include "radio.h"
 #include "sleep.h"
+#include "trigger.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -20,6 +21,11 @@ static atomic_uint idle_polls;
 static QueueHandle_t captures, results, pages;
 static atomic_uint requested=DEFAULT_HZ, applied, failed, bursts, polls, retries, dropped;
 static atomic_uint filtered, deferred;
+/* The radio task owns the trigger. USB asks for a fixed margin through
+ * trigger_request (0 means automatic) and reads the result in margin_now. */
+static Trigger trigger;
+static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
+static atomic_bool trigger_auto=true;
 static atomic_int radio_error, decoder_ok;
 static atomic_bool ready, watching, painted;
 static Scope scope;
@@ -86,6 +92,7 @@ static int arm(Capture *c) {
         } else c->dial_hz=hz;
     }
     int err=radio_calibrate(&c->floor,&c->threshold);
+    if (!err) c->threshold=trigger_level(c->floor,trigger.margin);
     if (!err) err=radio_arm(c->threshold);
     if (!err) atomic_store(&applied,c->dial_hz);
     return err;
@@ -93,6 +100,7 @@ static int arm(Capture *c) {
 
 static int receive(void) {
     Capture c={.dial_hz=DEFAULT_HZ};
+    trigger_init(&trigger);
     int err=radio_start(false);
     if (err || (err=arm(&c))) return err;
     atomic_store(&ready,true);
@@ -134,6 +142,12 @@ static int receive(void) {
                 atomic_fetch_add(&dropped,1);
             }
             bench_record(&c,admission);
+            unsigned wanted=atomic_exchange(&trigger_request,TRIGGER_UNCHANGED);
+            if (wanted!=TRIGGER_UNCHANGED) trigger_set(&trigger,wanted,now);
+            /* The radio is already rearmed. The new level applies next time. */
+            c.threshold=trigger_level(c.floor,trigger_update(&trigger,now,admission!=QUEUED));
+            atomic_store(&margin_now,trigger.margin);
+            atomic_store(&trigger_auto,trigger.automatic);
         }
         if (stopping) return 0;  /* Hand off the last completed waveform before stopping. */
         if (recalibrate) {
@@ -259,14 +273,21 @@ static void console(const Page *last_page) {
         if (!used) continue;
         line[used]=0; used=0;
         if (!strcmp(line,"status")) {
-            char msg[384];
-            snprintf(msg,sizeof(msg),"SXSTATUS %08"PRIx32" ready=%d selftest=%d bursts=%u polls=%u queue_full=%u filtered=%u deferred_drops=%u idle_polls=%u retries=%u error=%d log=%d oled=%d dial=%u saved=%u menu=%d heap=%d usb=%d adc_mv=%u quiet_s=%lu\n",
+            char msg[448];
+            snprintf(msg,sizeof(msg),"SXSTATUS %08"PRIx32" ready=%d selftest=%d bursts=%u polls=%u queue_full=%u filtered=%u deferred_drops=%u idle_polls=%u retries=%u error=%d log=%d oled=%d dial=%u saved=%u menu=%d heap=%d usb=%d adc_mv=%u quiet_s=%lu trigger_half_db=%u trigger=%s ble=%d\n",
                 boot,(int)atomic_load(&ready),atomic_load(&decoder_ok),atomic_load(&bursts),
                 atomic_load(&polls),atomic_load(&dropped),atomic_load(&filtered),atomic_load(&deferred),atomic_load(&idle_polls),
                 atomic_load(&retries),atomic_load(&radio_error),
                 mounted && trace_ok,(int)atomic_load(&painted),atomic_load(&applied),(unsigned)saved,menu.open,board_free_heap(),
-                battery.level==BATTERY_USB,battery.mv,(unsigned long)((uptime_ms()-sleep_control.last_packet)/1000));
-            board_print(msg);
+                battery.level==BATTERY_USB,battery.mv,(unsigned long)((uptime_ms()-sleep_control.last_packet)/1000),
+                atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed",ble_state());
+            board_print(msg); ble_print(msg);
+        } else if (!strncmp(line,"trigger ",8)) {
+            /* "trigger auto", or a fixed level in half-dB steps above the floor. */
+            char *end;
+            unsigned long half_db=strtoul(line+8,&end,10);
+            if (!strcmp(line+8,"auto")) atomic_store(&trigger_request,0);
+            else if (!*end && half_db>0) atomic_store(&trigger_request,(unsigned)half_db);
         } else if (!strcmp(line,"trace arm")) {
             /* Reserve the few kilobytes only for a requested bench run.
              * The radio task is always higher priority on this single core. */
@@ -322,6 +343,9 @@ static void field_task(void *arg) {
                 if ((r.word[0]>>3)==2) c.test_count=++test_count;
                 history_add(c); redraw=true;
             }
+            /* Stream aircraft words live, for readsb, dump1090 or the apps. */
+            char avr[40];
+            if (avr_line(avr,sizeof(avr),&r)) { board_print(avr); ble_print(avr); }
             if (mounted) trace_ok=journal_save(&r,boot,test_count);
         }
         int64_t now=uptime_ms();
