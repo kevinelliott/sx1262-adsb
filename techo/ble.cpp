@@ -12,7 +12,8 @@
 #include <InternalFileSystem.h>
 #include "board.h"
 
-static BLEUart uart;
+/* Console commands are short: a 64-byte receive FIFO instead of 256. */
+static BLEUart uart(64);
 static BLEDis dis;
 static bool started;
 

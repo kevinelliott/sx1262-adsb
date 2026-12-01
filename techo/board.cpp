@@ -83,7 +83,9 @@ void board_sleep(void) {
     for (;;) __WFE();                 /* SYSTEMOFF can return under a hardware debugger. */
 }
 int board_getchar(void) { return Serial.available() ? Serial.read() : ble_getchar(); }
-void board_print(const char *text) { if (Serial) Serial.print(text); }
+/* Flush here: the Arduino loop task, whose yield() used to flush USB serial,
+ * is deleted after setup to give its stack back. */
+void board_print(const char *text) { if (Serial) { Serial.print(text); Serial.flush(); } }
 
 int64_t uptime_ms(void) {
     TimeOut_t t;

@@ -10,4 +10,6 @@
 /* Start the receiver tasks first so their memory is guaranteed, then the
  * Bluetooth stack with what remains. A failed ble_begin leaves ble=0. */
 void setup() { board_begin(); techo_start(); ble_begin(); }
-void loop() { delay(1000); }
+/* Nothing runs in loop(). Ending its task returns its 4 KiB stack to the
+ * heap; the idle task frees it. */
+void loop() { vTaskDelete(NULL); }

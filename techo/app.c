@@ -4,6 +4,7 @@
 #include "radio.h"
 #include "sleep.h"
 #include "trigger.h"
+#include "radio_bus.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -27,6 +28,9 @@ static Trigger trigger;
 static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
 static atomic_bool trigger_auto;
 static atomic_int radio_error, decoder_ok;
+/* Decoder cost, for the "perf" command. */
+static atomic_uint decoded, decode_us_max;
+static atomic_ullong decode_us_total;
 static atomic_bool ready, watching, painted;
 static Scope scope;
 static uint32_t boot, saved=DEFAULT_HZ;
@@ -184,6 +188,29 @@ static void publish(const Result *r) {
     if (!r->length) last_power=r->capture.last_ms;
     xQueueSend(results,r,r->length?portMAX_DELAY:0);
 }
+static void decode_timed(const Capture *c) {
+    uint32_t start=radio_clock_us();
+    decoder_capture(c);
+    uint32_t took=radio_clock_us()-start;
+    atomic_fetch_add(&decoded,1);
+    atomic_fetch_add(&decode_us_total,took);
+    if (took>atomic_load(&decode_us_max)) atomic_store(&decode_us_max,took);
+}
+
+/* "mem": free heap and the least free stack each task has had, in bytes. */
+static void memory_report(void) {
+    enum { MOST=16 };
+    static TaskStatus_t tasks[MOST];
+    char line[64];
+    snprintf(line,sizeof(line),"SXMEM heap=%d tasks=%u\n",board_free_heap(),(unsigned)uxTaskGetNumberOfTasks());
+    board_print(line);
+    UBaseType_t n=uxTaskGetSystemState(tasks,MOST,NULL);
+    for (UBaseType_t i=0;i<n;i++) {
+        snprintf(line,sizeof(line),"SXTASK %s stack_free=%u\n",tasks[i].pcTaskName,(unsigned)tasks[i].usStackHighWaterMark*4);
+        board_print(line);
+    }
+}
+
 static void decoder_task(void *arg) {
     (void)arg;
     bool ok=decoder_init(publish) && decoder_self_test();
@@ -197,11 +224,11 @@ static void decoder_task(void *arg) {
         if (!ok) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             vTaskDelay(pdMS_TO_TICKS(100));
-        } else if (xQueueReceive(captures,&c,0)) decoder_capture(&c);
+        } else if (xQueueReceive(captures,&c,0)) decode_timed(&c);
         else if (!decoder_idle(now)) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             atomic_fetch_add(&idle_polls,1);
-            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decoder_capture(&c);
+            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decode_timed(&c);
         }
         atomic_store(&deferred,decoder_evictions());
     }
@@ -307,6 +334,15 @@ static void console(const Page *last_page) {
             bench=NULL;
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
         else if (!strcmp(line,"fs")) journal_report(mounted);
+        else if (!strcmp(line,"mem")) memory_report();
+        else if (!strcmp(line,"perf")) {
+            unsigned n=atomic_load(&decoded);
+            unsigned long long total=atomic_load(&decode_us_total);
+            char msg[128];
+            snprintf(msg,sizeof(msg),"SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lu\n",
+                     n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(unsigned long)uptime_ms());
+            board_print(msg);
+        }
         else if (!strcmp(line,"paper")) board_paper_status();
         else if (!strcmp(line,"paper clean")) { cleaning++; redraw=true; }
         else if (!strcmp(line,"bootloader")) board_bootloader();
