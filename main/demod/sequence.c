@@ -205,8 +205,11 @@ static void retain_deviation(sx_list_workspace *w,const uint8_t *best,int change
     for(int k=0;k<14;k++)frame[k]=best[k];
     state=(state>>1)+32*(w->base.decisions[change][state]^1);
     for(int n=change-1;n>=0;n--){
-        int bit=n+3, mask=1<<(7-(bit&7));
-        if(state&1) frame[bit>>3]|=mask; else frame[bit>>3]&=~mask;
+        int bit=n+3;
+        if(bit<112){  /* The last three trellis steps carry no frame bit. */
+            int mask=1<<(7-(bit&7));
+            if(state&1) frame[bit>>3]|=mask; else frame[bit>>3]&=~mask;
+        }
         state=(state>>1)+32*w->base.decisions[n][state];
     }
     frame[0]=(frame[0]&0x1f)|((state&7)<<5);
