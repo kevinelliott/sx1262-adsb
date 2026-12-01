@@ -10,6 +10,7 @@
 #include "storage.h"
 #include "tuning.h"
 #include "trigger.h"
+#include "net.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "driver/gpio.h"
@@ -306,16 +307,20 @@ static void console(bool screen_ok) {
                 if (!strcmp(key,"hold")) handle_key(KEY_HOLD);
                 if (!strcmp(key,"double")) handle_key(KEY_DOUBLE);
             }
-            else if (!strcmp(line,"status"))
+            else if (net_command(line)) {}
+            else if (!strcmp(line,"status")) {
+                char wifi[96]="";
+                net_status(wifi,sizeof(wifi));
                 printf("SXSTATUS %08"PRIx32" ready=%u bursts=%u polls=%u queue_peak=%u queue_full=%u filtered=%u idle_polls=%u "
-                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s trigger_half_db=%u trigger=%s\n",boot_id,atomic_load(&ready),
+                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s trigger_half_db=%u trigger=%s%s\n",boot_id,atomic_load(&ready),
                        atomic_load(&bursts),atomic_load(&polls),atomic_load(&high_water),atomic_load(&full_queue),atomic_load(&filtered),atomic_load(&idle_polls),
                        atomic_load(&max_rearm_us),atomic_load(&restarts),atomic_load(&deferred),mounted,screen_ok,atomic_load(&applied_hz),
                        (unsigned)saved_hz,menu.open,menu.open?view.columns:0,menu.open?view.samples:0,
                        menu.open?view.level:-1,menu.open?view.strongest:-1,menu.open?view.triggers:0,
                        menu.open?(unsigned)view.block:0,menu.open && view.zoom,
                        decoder_workspace_internal()?"internal":"psram",
-                       atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed");
+                       atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed",wifi);
+            }
             else if (!strncmp(line,"trigger ",8)) {
                 /* "trigger auto", or a fixed level in half-dB steps above the floor. */
                 char *end;
@@ -365,7 +370,8 @@ static void field_task(void *unused) {
                 printf(" %u\n",r.evidence_count);
             }
             char avr[40];
-            if (avr_line(avr,sizeof(avr),&r)) fputs(avr,stdout);
+            size_t avr_length=avr_line(avr,sizeof(avr),&r);
+            if (avr_length) { fputs(avr,stdout); net_publish(avr,avr_length); }
             if (r.length || now-last_save>=30000) {
                 log_ok=mounted && storage_save(line,r.length!=0);
                 memcpy(trace,r.capture.raw,SAMPLES);
@@ -428,4 +434,5 @@ void app_main(void) {
                     ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreatePinnedToCore(radio_task,"radio",8192,NULL,8,NULL,0)==pdPASS
                     ? ESP_OK : ESP_ERR_NO_MEM);
+    net_start();  /* After the decoder took its RAM. Off unless configured. */
 }
