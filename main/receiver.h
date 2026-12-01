@@ -47,5 +47,7 @@ uint32_t modes_crc(const uint8_t *word, size_t length);
 char *receiver_decimal(int64_t value, char buffer[22]);
 void observation(char *line, size_t capacity, const Result *r, uint32_t boot,
                  int64_t now, unsigned test_count, unsigned deferred_drops);
+/* Writes "*<hex>;\n" for an aircraft word and returns its length, else 0. */
+size_t avr_line(char *line, size_t capacity, const Result *r);
 
 #endif
