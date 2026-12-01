@@ -16,8 +16,20 @@ static BLEUart uart;
 static BLEDis dis;
 static bool started;
 
+/* Phones and Macs agree a larger MTU on their own; ask too, for centrals that
+ * wait to be asked. A whole "*<28 hex>;" line then fits in one notification. */
+static void connected(uint16_t handle) {
+    BLEConnection *link=Bluefruit.Connection(handle);
+    if (link) link->requestMtuExchange(BLE_GATT_ATT_MTU_MAX);
+}
+
 void ble_begin(void) {
     Bluefruit.autoConnLed(false);
+    /* The default link carries 20 bytes per notification with room for one
+     * queued, and Bluefruit gives up after 100 ms waiting for a free slot.
+     * At a 100-200 ms connection interval that cut every line after its first
+     * 20 bytes. Allow 244-byte notifications and queue four. */
+    Bluefruit.configPrphConn(BLE_GATT_ATT_MTU_MAX,BLE_GAP_EVENT_LENGTH_DEFAULT,4,BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
     if (!Bluefruit.begin(1,0)) return;
     /* begin() creates /adafruit/bond_prph and bond_cntr for pairing keys.
      * Each littlefs directory takes two of the journal's seven 4 KiB blocks,
@@ -29,6 +41,7 @@ void ble_begin(void) {
     snprintf(name,sizeof(name),"ADSB-TEcho-%04X",(unsigned)(NRF_FICR->DEVICEID[0]&0xffff));
     Bluefruit.setName(name);
     Bluefruit.Periph.setConnInterval(80,160);   /* 100-200 ms in 1.25 ms units. */
+    Bluefruit.Periph.setConnectCallback(connected);
     dis.setManufacturer("LilyGO");
     dis.setModel("T-Echo SX1262 ADS-B");
     dis.begin();
