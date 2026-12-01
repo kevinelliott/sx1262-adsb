@@ -42,6 +42,8 @@ bool decoder_self_test(void);
 void decoder_capture(const Capture *capture);
 bool decoder_idle(int64_t now_ms);
 unsigned decoder_evictions(void);
+/* SXPROF line with time per decoder stage; empty unless built with DECODER_PROFILE. */
+void decoder_profile(char *out, size_t capacity);
 uint32_t modes_crc(const uint8_t *word, size_t length);
 
 char *receiver_decimal(int64_t value, char buffer[22]);

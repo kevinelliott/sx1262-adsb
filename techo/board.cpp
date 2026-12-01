@@ -94,6 +94,7 @@ int64_t uptime_ms(void) {
     return ticks*1000/configTICK_RATE_HZ;
 }
 int board_free_heap(void) { return dbgHeapFree(); }
+uint64_t board_device_id(void) { return ((uint64_t)NRF_FICR->DEVICEID[1]<<32)|NRF_FICR->DEVICEID[0]; }
 uint32_t board_random(void) {
     uint32_t value=0;
     NRF_RNG->TASKS_START=1;

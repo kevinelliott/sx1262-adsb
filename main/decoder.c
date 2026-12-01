@@ -7,6 +7,28 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+
+/* Where decode time goes, by stage. Built only with -DDECODER_PROFILE (the
+ * T-Echo build), which supplies radio_clock_us(). */
+enum { P_PREAMBLE, P_BEST, P_OTHERS, P_HINT, P_FAMILY, P_TEST, P_IDLE, P_STAGES };
+#ifdef DECODER_PROFILE
+#include "radio_bus.h"
+static uint32_t prof_us[P_STAGES], prof_calls[P_STAGES], prof_positions, prof_captures;
+#define PROF_START() uint32_t prof_t=radio_clock_us()
+#define PROF_MARK(stage) do { uint32_t now_=radio_clock_us(); prof_us[stage]+=now_-prof_t; prof_calls[stage]++; prof_t=now_; } while (0)
+void decoder_profile(char *out, size_t capacity) {
+    static const char *names[P_STAGES]={"preamble","best","others","hint","family","test","idle"};
+    size_t used=snprintf(out,capacity,"SXPROF captures=%lu positions=%lu",(unsigned long)prof_captures,(unsigned long)prof_positions);
+    for (int i=0;i<P_STAGES && used<capacity;i++)
+        used+=snprintf(out+used,capacity-used," %s_ms=%lu/%lu",names[i],(unsigned long)(prof_us[i]/1000),(unsigned long)prof_calls[i]);
+    if (used<capacity) snprintf(out+used,capacity-used,"\n");
+}
+#else
+#define PROF_START() do {} while (0)
+#define PROF_MARK(stage) do {} while (0)
+void decoder_profile(char *out, size_t capacity) { if (capacity) out[0]=0; }
+#endif
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
@@ -467,7 +489,15 @@ unsigned decoder_evictions(void) {
 
 #include "demod/whole_reply.c"
 
+static bool idle_step(int64_t now_ms);
 bool decoder_idle(int64_t now_ms) {
+    PROF_START();
+    bool worked = idle_step(now_ms);
+    if (worked) PROF_MARK(P_IDLE);
+    return worked;
+}
+
+static bool idle_step(int64_t now_ms) {
     check_short(now_ms);
     if (!count) return false;
     Pending *p = &pending[head];
@@ -552,7 +582,12 @@ void decoder_capture(const Capture *c) {
     }
     Result r = {.capture=*c};
     candidate_t positions[12], best = {0}, fixture[3];
+    PROF_START();
     int n = sx_preambles_model(c->raw,SAMPLES,shape_data,ASSET_SIZE(shape),positions,12,4,3500);
+#ifdef DECODER_PROFILE
+    prof_captures++; prof_positions+=n;
+#endif
+    PROF_MARK(P_PREAMBLE);
     bool hint = c->last_ms >= hint_ms && c->last_ms-hint_ms <= 60000;
     collect_short(c);
     /* On the strongest preamble, try the responses measured at 1090 MHz
@@ -561,32 +596,41 @@ void decoder_capture(const Capture *c) {
         if (positions[i].score > best.score) best = positions[i];
     if (n) {
         position(&r,best);
-        if (try_model(&r,BAND1090) || try_model(&r,FAST1090) ||
-            try_model(&r,RF) || try_model(&r,REG)) goto independent;
+        bool found = try_model(&r,BAND1090) || try_model(&r,FAST1090) ||
+                     try_model(&r,RF) || try_model(&r,REG);
+        PROF_MARK(P_BEST);
+        if (found) goto independent;
     }
     for (int i = 0; i < n; i++) {
         if (positions[i].sample == best.sample) continue;
         position(&r,positions[i]);
-        if (try_model(&r,RF) || try_model(&r,REG) || try_model(&r,BAND1090))
+        if (try_model(&r,RF) || try_model(&r,REG) || try_model(&r,BAND1090)) {
+            PROF_MARK(P_OTHERS);
             goto independent;
+        }
     }
+    PROF_MARK(P_OTHERS);
     if (hint) {
         Response m = models[REG];
         for (int i = 0; i < n; i++) {
             position(&r,positions[i]);
             int rank = sx_decode_tracked(c->raw,SAMPLES,r.anchor,m.table,m.size,work,
                                          sizeof(*work),r.word,address_hint,7);
-            if (accept(&r,rank,"DF11-assisted",17)) goto done;
+            if (accept(&r,rank,"DF11-assisted",17)) { PROF_MARK(P_HINT); goto done; }
         }
+        PROF_MARK(P_HINT);
     }
-    if (n && try_family(&r,positions,n,hint)) return;
+    bool family_hit = n && try_family(&r,positions,n,hint);
+    PROF_MARK(P_FAMILY);
+    if (family_hit) return;
     int nf = sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500);
     Response m = models[BAND1090];
     for (int i = 0; i < nf; i++) {
         position(&r,fixture[i]);
         int rank = sx_decode_test(c->raw,SAMPLES,r.anchor,m.table,m.size,work,sizeof(*work),r.word);
-        if (accept(&r,rank,"TEST",2)) goto done;
+        if (accept(&r,rank,"TEST",2)) { PROF_MARK(P_TEST); goto done; }
     }
+    PROF_MARK(P_TEST);
     position(&r,best);
     r.length = 0;
     if (n) defer(&r);

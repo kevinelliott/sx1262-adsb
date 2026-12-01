@@ -5,6 +5,9 @@
 #include "sleep.h"
 #include "trigger.h"
 #include "radio_bus.h"
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "dev"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -336,6 +339,12 @@ static void console(const Page *last_page) {
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
         else if (!strcmp(line,"fs")) journal_report(mounted);
         else if (!strcmp(line,"mem")) memory_report();
+        else if (!strcmp(line,"info")) {
+            char msg[128];
+            snprintf(msg,sizeof(msg),"SXINFO board=techo version=%s id=%016llx chip=nrf52840 wifi=0 ble=%d\n",
+                     FIRMWARE_VERSION,(unsigned long long)board_device_id(),ble_state()>0);
+            board_print(msg); ble_print(msg);
+        }
         else if (!strcmp(line,"perf")) {
             unsigned n=atomic_load(&decoded);
             taskENTER_CRITICAL(); uint64_t total=decode_us_total; taskEXIT_CRITICAL();
@@ -343,6 +352,9 @@ static void console(const Page *last_page) {
             snprintf(msg,sizeof(msg),"SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lu\n",
                      n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(unsigned long)uptime_ms());
             board_print(msg);
+            char prof[256];
+            decoder_profile(prof,sizeof(prof));
+            board_print(prof);
         }
         else if (!strcmp(line,"paper")) board_paper_status();
         else if (!strcmp(line,"paper clean")) { cleaning++; redraw=true; }
@@ -453,8 +465,10 @@ void techo_start(void) {
     pages=xQueueCreate(1,sizeof(Page));
     if (!captures || !results || !pages ||
         xTaskCreate(display_task,"paper",1100,NULL,1,NULL)!=pdPASS ||
-        xTaskCreate(field_task,"field",2000,NULL,2,NULL)!=pdPASS ||
-        xTaskCreate(decoder_task,"decode",4500,NULL,1,NULL)!=pdPASS ||
+        /* Stacks in words, from "mem" on a running board (2026-12-01): decode
+         * used 3.6 KiB and field 2.8 KiB, so these keep over 2 KiB spare. */
+        xTaskCreate(field_task,"field",1400,NULL,2,NULL)!=pdPASS ||
+        xTaskCreate(decoder_task,"decode",2000,NULL,1,NULL)!=pdPASS ||
         xTaskCreate(radio_task,"radio",1100,NULL,3,NULL)!=pdPASS) {
         for (;;) { board_print("SXERROR task memory\n"); vTaskDelay(pdMS_TO_TICKS(1000)); }
     }

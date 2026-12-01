@@ -92,6 +92,10 @@ bool journal_begin(uint32_t *hz) {
         if (!InternalFS.begin()) return fail("format",0);
     }
     fs=InternalFS._getFS();
+    /* Boards that ran Meshtastic keep its settings here, about 5 KiB of the
+     * 28 KiB. This firmware never reads them, and the journal needs the room. */
+    InternalFS.remove("/meshtastic.txt");
+    InternalFS.rmdir_r("/prefs");
     struct lfs_info info;
     int rc=lfs_stat(fs,marker,&info);
     if (rc!=LFS_ERR_NOENT && (rc<0 || !finish_clear())) return fail("erase marker",rc);

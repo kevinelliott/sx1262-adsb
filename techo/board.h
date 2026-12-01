@@ -8,6 +8,7 @@ void techo_start(void);
 int64_t uptime_ms(void);
 uint32_t board_random(void);
 int board_free_heap(void);
+uint64_t board_device_id(void);  /* The nRF52840 factory ID, unique per chip. */
 bool board_button(void);
 bool board_touch(void);
 void board_begin(void);
