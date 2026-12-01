@@ -115,7 +115,13 @@ int radio_bus_init(void) {
 int radio_exchange(const uint8_t *tx,uint8_t *rx,size_t n) {
     delayMicroseconds(2);
     uint32_t start=micros();
-    while (digitalRead(RF_BUSY)) if ((uint32_t)(micros()-start)>=100000) return RADIO_TIMEOUT;
+    /* Sample the clock before BUSY, so a stall of this task (flash erase,
+     * higher-priority work) cannot turn a ready radio into a timeout. */
+    for (;;) {
+        bool late=(uint32_t)(micros()-start)>=100000;
+        if (!digitalRead(RF_BUSY)) break;
+        if (late) return RADIO_TIMEOUT;
+    }
     rf.beginTransaction(SPISettings(8000000,MSBFIRST,SPI_MODE0));
     digitalWrite(RF_CS,LOW); rf.transfer(tx,rx,n); digitalWrite(RF_CS,HIGH);
     rf.endTransaction();

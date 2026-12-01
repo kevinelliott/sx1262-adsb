@@ -28,8 +28,12 @@ esp_err_t radio_bus_init(void) {
 int radio_exchange(const uint8_t *tx, uint8_t *rx, size_t bytes) {
     esp_rom_delay_us(2);
     int64_t deadline = esp_timer_get_time()+100000;
-    while (gpio_get_level(BUSY))
-        if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
+    /* Check BUSY once more after the deadline (see wait_state in radio.c). */
+    for (;;) {
+        bool late = esp_timer_get_time() >= deadline;
+        if (!gpio_get_level(BUSY)) break;
+        if (late) return ESP_ERR_TIMEOUT;
+    }
     spi_transaction_t t = {.length=bytes*8,.tx_buffer=tx,.rx_buffer=rx};
     return spi_device_polling_transmit(spi,&t);
 }
