@@ -708,8 +708,10 @@ void decoder_capture(const Capture *c) {
     bool tried_whole = false;
     if (n) {
         position(&r,best);
-        /* T-Echo field counts: 1090 MHz costs 4 decoder-seconds per frame,
-         * whole-reply 6.5 and fast RSSI 15, so lean tries fast RSSI last. */
+        /* T-Echo field counts: 1090 MHz costs 4 decoder-seconds per frame
+         * and whole-reply 6.5. Tried after those two, fast RSSI found 0 of
+         * 2,789 in an hour (and the DF11 family search 1 of 2,789), using 30%
+         * of decode time, so lean skips both. */
         bool found = try_model(&r,BAND1090) || (!LEAN && try_model(&r,FAST1090));
         if (!found && burst_rise(&r) >= 14*128) {
             tried_whole = true;
@@ -718,8 +720,7 @@ void decoder_capture(const Capture *c) {
             HIT_TIME(HIT_WHOLE);
             count_hit(HIT_WHOLE,found);
         }
-        found = found || (LEAN && try_model(&r,FAST1090)) ||
-                (!LEAN && (try_model(&r,RF) || try_model(&r,REG)));
+        found = found || (!LEAN && (try_model(&r,RF) || try_model(&r,REG)));
         PROF_MARK(P_BEST);
         if (found) goto independent;
     }
@@ -747,7 +748,7 @@ void decoder_capture(const Capture *c) {
         HIT_TIME(HIT_HINT); count_hit(HIT_HINT,false);
         PROF_MARK(P_HINT);
     }
-    bool family_hit = n && try_family(&r,positions,n,hint);
+    bool family_hit = !LEAN && n && try_family(&r,positions,n,hint);
     PROF_MARK(P_FAMILY);
     if (family_hit) return;
     int nf = bench_words ? sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500) : 0;
