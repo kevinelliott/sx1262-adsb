@@ -63,8 +63,15 @@ int ble_state(void) {
 }
 
 void ble_print(const char *text) {
-    if (started && Bluefruit.connected() && uart.notifyEnabled())
-        uart.write((const uint8_t *)text,strlen(text));
+    if (!started || !Bluefruit.connected() || !uart.notifyEnabled()) return;
+    /* One notification carries at most the characteristic's length (about
+     * 244 bytes) and the rest is dropped, so send long status lines in parts. */
+    size_t left=strlen(text);
+    while (left) {
+        size_t part=left<200 ? left : 200;
+        if (!uart.write((const uint8_t *)text,part)) return;
+        text+=part; left-=part;
+    }
 }
 
 int ble_getchar(void) {
