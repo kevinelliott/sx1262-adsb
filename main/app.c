@@ -308,6 +308,7 @@ static void console(bool screen_ok) {
                 if (!strcmp(key,"double")) handle_key(KEY_DOUBLE);
             }
             else if (net_command(line)) {}
+            else if (!strcmp(line,"info")) net_info();
             else if (!strcmp(line,"status")) {
                 char wifi[96]="";
                 net_status(wifi,sizeof(wifi));

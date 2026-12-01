@@ -10,7 +10,9 @@
 
 void net_start(void);                 /* Reads NVS. Starts WiFi if enabled. */
 void net_publish(const char *line, size_t length);
-bool net_command(const char *line);   /* Handles "wifi ..." console lines. */
+bool net_command(const char *line);
+void net_info(void);                  /* Prints the SXINFO line. */
+const char *net_board(void);   /* Handles "wifi ..." console lines. */
 /* Appends " wifi=<0 off|1 connecting|2 up> ip=<addr> clients=<n> push=<0|1>". */
 void net_status(char *out, size_t capacity);
 #endif

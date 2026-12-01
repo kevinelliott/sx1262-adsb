@@ -7,6 +7,8 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_app_desc.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -26,6 +28,31 @@ static atomic_bool push_up;
 static esp_ip4_addr_t address;
 static int clients[MAX_CLIENTS] = {-1,-1,-1,-1}, push_sock = -1;
 static SemaphoreHandle_t lock;
+static char hostname[20];
+static bool mdns_up;
+
+const char *net_board(void) {
+#ifdef BOARD_HELTEC_V3
+    return "heltec_v3";
+#else
+    return "t3s3";
+#endif
+}
+
+/* Apps and Airwaves OS find boards by browsing _adsb-raw._tcp. */
+static void advertise(void) {
+    if (mdns_up) return;
+    if (mdns_init()!=ESP_OK) return;
+    mdns_hostname_set(hostname);
+    mdns_instance_name_set(hostname);
+    mdns_txt_item_t txt[]={
+        {"board",net_board()},
+        {"version",esp_app_get_description()->version},
+        {"format","avr"},
+    };
+    mdns_service_add(NULL,"_adsb-raw","_tcp",RAW_PORT,txt,sizeof(txt)/sizeof(txt[0]));
+    mdns_up=true;
+}
 
 static void load(void) {
     nvs_handle_t h;
@@ -61,6 +88,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     } else if (base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
         address=((ip_event_got_ip_t *)data)->ip_info.ip;
         atomic_store(&state,2);
+        advertise();
     }
 }
 
@@ -135,10 +163,10 @@ static void start_wifi(void) {
         esp_err_t err=esp_event_loop_create_default();
         if (err!=ESP_OK && err!=ESP_ERR_INVALID_STATE) return;
         esp_netif_t *sta=esp_netif_create_default_wifi_sta();
-        uint8_t mac[6]; char host[20];
+        uint8_t mac[6];
         esp_read_mac(mac,ESP_MAC_WIFI_STA);
-        snprintf(host,sizeof(host),"adsb-%02x%02x%02x",mac[3],mac[4],mac[5]);
-        esp_netif_set_hostname(sta,host);
+        snprintf(hostname,sizeof(hostname),"adsb-%02x%02x%02x",mac[3],mac[4],mac[5]);
+        esp_netif_set_hostname(sta,hostname);
         wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();
         if (esp_wifi_init(&cfg)!=ESP_OK) return;
         esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,on_event,NULL);
@@ -167,6 +195,14 @@ void net_start(void) {
 static const char *after(const char *line, const char *word) {
     size_t n=strlen(word);
     return !strncmp(line,word,n) ? line+n : NULL;
+}
+
+/* "info": what the apps need to identify a board before flashing or setup. */
+void net_info(void) {
+    uint8_t mac[6];
+    esp_read_mac(mac,ESP_MAC_WIFI_STA);
+    printf("SXINFO board=%s version=%s id=%02x%02x%02x%02x%02x%02x chip=esp32s3 wifi=1 ble=0\n",
+           net_board(),esp_app_get_description()->version,mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
 }
 
 bool net_command(const char *line) {
