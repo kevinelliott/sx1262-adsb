@@ -3,6 +3,9 @@
  * 1090 MHz response. Keep four by whole-reply cost for the ranked search.
  * A small amplitude adjustment recovered a recorded miss on the coax bench. */
 enum { KEEP_TIMINGS = 4, SAMPLE_RADIUS = 4 };
+/* Every whole-reply decode in the recordings came from a timing 0 to 3
+ * samples before the preamble anchor, never after it. Lean (T-Echo) tries
+ * -4..+1 instead of -4..+4: a third less trellis work per fit. */
 typedef struct { sx_trial trial; int cost; } Fit;
 
 static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
@@ -51,7 +54,7 @@ static int fit_whole_reply(const uint8_t raw[SAMPLES], int anchor, uint8_t resul
         while (ticks[prefix] < 13*SX_PHASES) prefix++;
         while (ticks[body] < 8*SX_PHASES) body++;
         while (ticks[stop] < 120*SX_PHASES) stop++;
-        for (int at = anchor-SAMPLE_RADIUS; at <= anchor+SAMPLE_RADIUS; at++) {
+        for (int at = anchor-SAMPLE_RADIUS; at <= anchor+(LEAN ? 1 : SAMPLE_RADIUS); at++) {
             if (at < 0 || at+m->fetches > SAMPLES || at+stop+13 > SAMPLES) continue;
             int floor = quiet(raw+at+stop), sum = 0;
             for (int k = body; k < stop; k++) sum += ratio_at(m, floor, raw[at+k]);
