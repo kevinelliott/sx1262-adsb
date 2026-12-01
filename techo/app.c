@@ -30,7 +30,8 @@ static atomic_bool trigger_auto;
 static atomic_int radio_error, decoder_ok;
 /* Decoder cost, for the "perf" command. */
 static atomic_uint decoded, decode_us_max;
-static atomic_ullong decode_us_total;
+/* Cortex-M4 has no 64-bit atomics: guard the total with a critical section. */
+static uint64_t decode_us_total;
 static atomic_bool ready, watching, painted;
 static Scope scope;
 static uint32_t boot, saved=DEFAULT_HZ;
@@ -193,7 +194,7 @@ static void decode_timed(const Capture *c) {
     decoder_capture(c);
     uint32_t took=radio_clock_us()-start;
     atomic_fetch_add(&decoded,1);
-    atomic_fetch_add(&decode_us_total,took);
+    taskENTER_CRITICAL(); decode_us_total+=took; taskEXIT_CRITICAL();
     if (took>atomic_load(&decode_us_max)) atomic_store(&decode_us_max,took);
 }
 
@@ -337,7 +338,7 @@ static void console(const Page *last_page) {
         else if (!strcmp(line,"mem")) memory_report();
         else if (!strcmp(line,"perf")) {
             unsigned n=atomic_load(&decoded);
-            unsigned long long total=atomic_load(&decode_us_total);
+            taskENTER_CRITICAL(); uint64_t total=decode_us_total; taskEXIT_CRITICAL();
             char msg[128];
             snprintf(msg,sizeof(msg),"SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lu\n",
                      n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(unsigned long)uptime_ms());
