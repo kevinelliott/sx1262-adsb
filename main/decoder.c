@@ -600,16 +600,24 @@ static volatile int fit_rise = 22*128;
  * 1,342 retries and from 26 found 30 in 282: bursts rising 17..21 get their
  * only 1090 fit there. Also a console setting, for a field A/B. */
 static volatile int defer_rise = 17*128;
+/* Weakest deferred burst lean also tries with heard addresses (try_history)
+ * after its 1090 retry. Replaying techo-20261202a with the queue drained
+ * after each capture, from 26 it found 18 more frames in 249 tries (about
+ * 2.5 ms each on the host), from 20 31 in 752, from 17 33 in 1,295. Whether
+ * the T-Echo has that idle time depends on traffic, so it is a console
+ * setting too; 64 turns it off. */
+static volatile int history_rise = 26*128;
 #define WHOLE_RISE whole_rise
 #define FIT_RISE fit_rise
 
-void decoder_set_rises(int fit, int whole, int deferred) {
+void decoder_set_rises(int fit, int whole, int deferred, int history) {
     if (fit >= 0) fit_rise = fit*128;
     if (whole >= 0) whole_rise = whole*128;
     if (deferred >= 0) defer_rise = deferred*128;
+    if (history >= 0) history_rise = history*128;
 }
-void decoder_rises(int *fit, int *whole, int *deferred) {
-    *fit = fit_rise/128; *whole = whole_rise/128; *deferred = defer_rise/128;
+void decoder_rises(int *fit, int *whole, int *deferred, int *history) {
+    *fit = fit_rise/128; *whole = whole_rise/128; *deferred = defer_rise/128; *history = history_rise/128;
 }
 
 static void defer(Result *r, bool tried_whole) {
@@ -651,7 +659,8 @@ static bool idle_step(int64_t now_ms) {
     bool ok = false;
     enum FitStage stage = p->stage;
     if (stage != FIT_DONE) p->stage++;
-    if (LEAN && stage == FIT_1090) p->stage = FIT_DONE;
+    if (LEAN && stage == FIT_1090) p->stage = burst_rise(r) >= history_rise ? FIT_HEADER : FIT_DONE;
+    if (LEAN && stage == FIT_HEADER) p->stage = FIT_DONE;
     HIT_START();
     switch (stage) {
     case FIT_WHOLE:
@@ -673,7 +682,7 @@ static bool idle_step(int64_t now_ms) {
         break;
     case FIT_HEADER:
         ok = try_history(r);
-        if (!p->strong) p->stage = FIT_REPEAT;
+        if (!LEAN && !p->strong) p->stage = FIT_REPEAT;
         break;
     case FIT_RESIDUAL:
         r->support_count = 0;
