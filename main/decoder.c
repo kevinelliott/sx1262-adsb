@@ -195,6 +195,28 @@ void decoder_hits(char *out, size_t capacity) {
     if (used < capacity) snprintf(out+used,capacity-used,"\n");
 }
 
+/* Which hypothesis decoded each 1090 MHz frame, for "perf": a timing among
+ * the 24 ranked ones (1-4, 5-8, 9-16, 17-24), the eight list alternatives,
+ * or the ranked path search on timing 1..6. Field counts decide how deep
+ * the search needs to go on the T-Echo. */
+enum { RANK_SLOTS = 11 };
+static uint32_t rank_found[RANK_SLOTS];
+
+static int rank_slot(int rank) {
+    if (rank >= 1000) { int t = rank/1000; return t > 6 ? 10 : 4+t; }
+    if (rank > 24) return 4;
+    return rank <= 4 ? 0 : rank <= 8 ? 1 : rank <= 16 ? 2 : 3;
+}
+
+void decoder_ranks(char *out, size_t capacity) {
+    static const char *names[RANK_SLOTS] = {"p1-4","p5-8","p9-16","p17-24","alt",
+        "t1","t2","t3","t4","t5","t6+"};
+    size_t used = snprintf(out,capacity,"SXRANK 1090");
+    for (int i = 0; i < RANK_SLOTS && used < capacity; i++)
+        used += snprintf(out+used,capacity-used," %s=%lu",names[i],(unsigned long)rank_found[i]);
+    if (used < capacity) snprintf(out+used,capacity-used,"\n");
+}
+
 static bool try_model(Result *r, int which) {
     Response m = models[which];
     HIT_START();
@@ -203,6 +225,7 @@ static bool try_model(Result *r, int which) {
     bool ok = accept(r,rank,m.name,17);
     HIT_TIME(which);
     count_hit(which,ok);
+    if (ok && which == BAND1090) rank_found[rank_slot(rank)]++;
     return ok;
 }
 

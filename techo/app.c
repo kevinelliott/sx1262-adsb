@@ -383,6 +383,8 @@ static void console(const Page *last_page) {
             board_print(prof);
             decoder_hits(prof,sizeof(prof));
             board_print(prof);
+            decoder_ranks(prof,sizeof(prof));
+            board_print(prof);
         }
         else if (!strcmp(line,"paper")) board_paper_status();
         else if (!strcmp(line,"paper clean")) { cleaning++; redraw=true; }

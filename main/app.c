@@ -330,6 +330,7 @@ static void console(bool screen_ok) {
                 static char prof[320];
                 decoder_profile(prof,sizeof(prof)); fputs(prof,stdout);
                 decoder_hits(prof,sizeof(prof)); fputs(prof,stdout);
+                decoder_ranks(prof,sizeof(prof)); fputs(prof,stdout);
             }
             else if (!strcmp(line,"status")) {
                 char wifi[96]="";
