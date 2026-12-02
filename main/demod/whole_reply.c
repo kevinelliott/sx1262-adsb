@@ -2,13 +2,16 @@
  * slightly wrong for the data. Try every nearby timing on a single measured
  * 1090 MHz response. Keep four by whole-reply cost for the ranked search.
  * A small amplitude adjustment recovered a recorded miss on the coax bench. */
-enum { KEEP_TIMINGS = 4, SAMPLE_RADIUS = 4 };
+enum { KEEP_TIMINGS = LEAN ? 5 : 4, SAMPLE_RADIUS = 4 };
 /* In 56 minutes of T-Echo field captures (data/techo-captures branch,
  * techo-20261202a) every whole-reply decode came from a timing 0 to 2
  * samples before the preamble anchor, none from -4, -3 or +1 in over 2,800
  * kept fits there. Lean (T-Echo) tries -2..0 instead of -4..+4: half the
  * trellis work of -4..+1, and the four kept fits are no longer crowded out
- * by timings that never decode, which found 27 more frames on that corpus. */
+ * by timings that never decode, which found 27 more frames on that corpus.
+ * There, the ranked search on each kept fit added frames: 588 with none,
+ * then 618, 624, 644, 661 and 665 with five; a sixth found none. Lean keeps
+ * five, for about 3% more whole-reply time. */
 typedef struct { sx_trial trial; int cost; } Fit;
 
 static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
