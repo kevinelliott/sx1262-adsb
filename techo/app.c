@@ -35,7 +35,7 @@ static atomic_int radio_error, decoder_ok;
 static atomic_uint decoded, decode_us_max;
 /* Cortex-M4 has no 64-bit atomics: guard the total with a critical section. */
 static uint64_t decode_us_total;
-static atomic_bool ready, watching, painted, timing_wanted;
+static atomic_bool ready, watching, painted, timing_wanted, capture_out;
 static Scope scope;
 static uint32_t boot, saved=DEFAULT_HZ;
 static bool mounted, trace_ok=true;
@@ -192,7 +192,19 @@ static void publish(const Result *r) {
     if (!r->length) last_power=r->capture.last_ms;
     xQueueSend(results,r,r->length?portMAX_DELAY:0);
 }
+/* "capture on": each capture the decoder takes, as one host/replay input row
+ * after the SXCAP tag, so field captures can be replayed on the host. */
+static void print_capture(const Capture *c) {
+    static char line[48+2*SAMPLES];
+    static const char hex[]="0123456789abcdef";
+    int n=snprintf(line,sizeof(line),"SXCAP %lu %ld %ld %u ",(unsigned long)c->block,
+                   (long)c->first_ms,(long)c->last_ms,(unsigned)c->floor);
+    for (int i=0; i<SAMPLES; i++) { line[n++]=hex[c->raw[i]>>4]; line[n++]=hex[c->raw[i]&15]; }
+    line[n++]='\n'; line[n]=0;
+    board_print(line);
+}
 static void decode_timed(const Capture *c) {
+    if (atomic_load(&capture_out)) print_capture(c);
     uint32_t start=radio_clock_us();
     decoder_capture(c);
     uint32_t took=radio_clock_us()-start;
@@ -371,6 +383,8 @@ static void console(const Page *last_page) {
             board_print(msg); ble_print(msg);
         }
         else if (!strcmp(line,"timing")) atomic_store(&timing_wanted,true);
+        else if (!strcmp(line,"capture on")) { atomic_store(&capture_out,true); board_print("SXCAPTURE on\n"); }
+        else if (!strcmp(line,"capture off")) { atomic_store(&capture_out,false); board_print("SXCAPTURE off\n"); }
         else if (!strcmp(line,"perf")) {
             unsigned n=atomic_load(&decoded);
             taskENTER_CRITICAL(); uint64_t total=decode_us_total; taskEXIT_CRITICAL();
