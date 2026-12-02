@@ -595,19 +595,26 @@ static volatile int whole_rise = (LEAN ? 16 : 14)*128;
  * 619 frames there with 23% less decode time than 17. Both cut-offs are
  * console settings ("rise") so the field can compare them without a reflash. */
 static volatile int fit_rise = 22*128;
+/* Weakest rise lean defers for an idle-time 1090 retry. Replaying
+ * techo-20261202a with the fit from 22, deferring from 17 found 42 frames in
+ * 1,342 retries and from 26 found 30 in 282: bursts rising 17..21 get their
+ * only 1090 fit there. Also a console setting, for a field A/B. */
+static volatile int defer_rise = 17*128;
 #define WHOLE_RISE whole_rise
 #define FIT_RISE fit_rise
 
-void decoder_set_rises(int fit, int whole) {
+void decoder_set_rises(int fit, int whole, int deferred) {
     if (fit >= 0) fit_rise = fit*128;
     if (whole >= 0) whole_rise = whole*128;
+    if (deferred >= 0) defer_rise = deferred*128;
 }
-void decoder_rises(int *fit, int *whole) { *fit = fit_rise/128; *whole = whole_rise/128; }
+void decoder_rises(int *fit, int *whole, int *deferred) {
+    *fit = fit_rise/128; *whole = whole_rise/128; *deferred = defer_rise/128;
+}
 
 static void defer(Result *r, bool tried_whole) {
     int rise = burst_rise(r);
-    /* Lean: the 1090 fit decoded nothing rising under 19 in techo-20261202a. */
-    if (rise < (LEAN ? 17 : 6)*128) return;
+    if (rise < (LEAN ? defer_rise : 6*128)) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
         count--;

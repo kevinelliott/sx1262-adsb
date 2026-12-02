@@ -360,15 +360,16 @@ static void console(const Page *last_page) {
         }
         else if (!strcmp(line,"mem")) memory_report();
         else if (!strncmp(line,"rise",4) && (line[4]==0 || line[4]==' ')) {
-            /* "rise" shows, "rise <fit> <whole>" sets the burst cut-offs. */
-            int fit=-1, whole=-1;
-            if (line[4]) { char *end; fit=(int)strtol(line+5,&end,10); if (*end) whole=(int)strtol(end,NULL,10); }
-            if (fit > 64 || whole > 64) board_print("SXERROR rise 0..64\n");
+            /* "rise" shows, "rise <fit> [<whole> [<defer>]]" sets the burst cut-offs. */
+            int v[3]={-1,-1,-1};
+            char *at=line+4;
+            for (int i=0; i<3 && *at; i++) { char *end; v[i]=(int)strtol(at,&end,10); if (end==at) { v[0]=99; break; } at=end; }
+            if (v[0] > 64 || v[1] > 64 || v[2] > 64) board_print("SXERROR rise 0..64\n");
             else {
-                decoder_set_rises(fit,whole);
-                decoder_rises(&fit,&whole);
-                char msg[48];
-                snprintf(msg,sizeof(msg),"SXRISE fit=%d whole=%d\n",fit,whole);
+                decoder_set_rises(v[0],v[1],v[2]);
+                decoder_rises(&v[0],&v[1],&v[2]);
+                char msg[56];
+                snprintf(msg,sizeof(msg),"SXRISE fit=%d whole=%d defer=%d\n",v[0],v[1],v[2]);
                 board_print(msg);
             }
         }
