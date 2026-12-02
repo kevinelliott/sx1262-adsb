@@ -10,6 +10,35 @@
 #define SX_SERVICE_RX() ((void)0)
 #endif
 
+/* Packed 16-bit helpers for the branch metrics. Cortex-M4 (the T-Echo's
+ * nRF52840) has single-cycle DSP instructions for these; elsewhere the
+ * portable versions compute exactly the same results, so host replays
+ * exercise the same arithmetic. Lane 0 is the low half (lower address). */
+#if defined(__ARM_FEATURE_DSP) && defined(__GNUC__) && !defined(__aarch64__)
+static inline uint32_t sx_ssub16(uint32_t a,uint32_t b){uint32_t r;__asm__("ssub16 %0,%1,%2":"=r"(r):"r"(a),"r"(b));return r;}
+static inline uint32_t sx_pkhbt(uint32_t a,uint32_t b){uint32_t r;__asm__("pkhbt %0,%1,%2,lsl #16":"=r"(r):"r"(a),"r"(b));return r;}
+static inline uint32_t sx_pkhtb(uint32_t a,uint32_t b){uint32_t r;__asm__("pkhtb %0,%1,%2,asr #16":"=r"(r):"r"(a),"r"(b));return r;}
+static inline int32_t sx_smuad(uint32_t a,uint32_t b){int32_t r;__asm__("smuad %0,%1,%2":"=r"(r):"r"(a),"r"(b));return r;}
+static inline int32_t sx_smulbb(uint32_t a,uint32_t b){int32_t r;__asm__("smulbb %0,%1,%2":"=r"(r):"r"(a),"r"(b));return r;}
+static inline int32_t sx_smultt(uint32_t a,uint32_t b){int32_t r;__asm__("smultt %0,%1,%2":"=r"(r):"r"(a),"r"(b));return r;}
+static inline int32_t sx_smlabb(uint32_t a,uint32_t b,int32_t c){int32_t r;__asm__("smlabb %0,%1,%2,%3":"=r"(r):"r"(a),"r"(b),"r"(c));return r;}
+static inline int32_t sx_smlatt(uint32_t a,uint32_t b,int32_t c){int32_t r;__asm__("smlatt %0,%1,%2,%3":"=r"(r):"r"(a),"r"(b),"r"(c));return r;}
+#else
+static inline int32_t sx_lo(uint32_t a){return (int16_t)(a&0xffff);}
+static inline int32_t sx_hi(uint32_t a){return (int16_t)(a>>16);}
+static inline uint32_t sx_ssub16(uint32_t a,uint32_t b){
+    return ((uint32_t)(uint16_t)(sx_lo(a)-sx_lo(b)))|((uint32_t)(uint16_t)(sx_hi(a)-sx_hi(b))<<16);}
+static inline uint32_t sx_pkhbt(uint32_t a,uint32_t b){return (a&0xffff)|(b<<16);}
+static inline uint32_t sx_pkhtb(uint32_t a,uint32_t b){return (a&0xffff0000u)|((b>>16)&0xffff);}
+static inline int32_t sx_smuad(uint32_t a,uint32_t b){return sx_lo(a)*sx_lo(b)+sx_hi(a)*sx_hi(b);}
+static inline int32_t sx_smulbb(uint32_t a,uint32_t b){return sx_lo(a)*sx_lo(b);}
+static inline int32_t sx_smultt(uint32_t a,uint32_t b){return sx_hi(a)*sx_hi(b);}
+static inline int32_t sx_smlabb(uint32_t a,uint32_t b,int32_t c){return c+sx_lo(a)*sx_lo(b);}
+static inline int32_t sx_smlatt(uint32_t a,uint32_t b,int32_t c){return c+sx_hi(a)*sx_hi(b);}
+#endif
+static inline uint32_t sx_pack(int lo,int hi){return (uint32_t)(uint16_t)lo|((uint32_t)(uint16_t)hi<<16);}
+static inline uint32_t sx_load2(const int16_t *p){uint32_t v;memcpy(&v,p,4);return v;}
+
 #define SX_BITS 112
 #define SX_PHASES 20
 #define SX_TEMPLATES 72
@@ -68,12 +97,46 @@ static void insert(sx_trial *q,int *len,sx_trial trial) {
     q[k]=trial;
 }
 
+/* Mode S CRC-24 (generator 0xfff409), one table lookup per byte. Every
+ * list-decoding pop checks a candidate word, so this runs hundreds of
+ * times per capture. The table is the bitwise form applied to each byte value. */
+static const uint32_t sx_crc_table[256]={
+    0x000000,0xfff409,0x001c1b,0xffe812,0x003836,0xffcc3f,0x00242d,0xffd024,
+    0x00706c,0xff8465,0x006c77,0xff987e,0x00485a,0xffbc53,0x005441,0xffa048,
+    0x00e0d8,0xff14d1,0x00fcc3,0xff08ca,0x00d8ee,0xff2ce7,0x00c4f5,0xff30fc,
+    0x0090b4,0xff64bd,0x008caf,0xff78a6,0x00a882,0xff5c8b,0x00b499,0xff4090,
+    0x01c1b0,0xfe35b9,0x01ddab,0xfe29a2,0x01f986,0xfe0d8f,0x01e59d,0xfe1194,
+    0x01b1dc,0xfe45d5,0x01adc7,0xfe59ce,0x0189ea,0xfe7de3,0x0195f1,0xfe61f8,
+    0x012168,0xfed561,0x013d73,0xfec97a,0x01195e,0xfeed57,0x010545,0xfef14c,
+    0x015104,0xfea50d,0x014d1f,0xfeb916,0x016932,0xfe9d3b,0x017529,0xfe8120,
+    0x038360,0xfc7769,0x039f7b,0xfc6b72,0x03bb56,0xfc4f5f,0x03a74d,0xfc5344,
+    0x03f30c,0xfc0705,0x03ef17,0xfc1b1e,0x03cb3a,0xfc3f33,0x03d721,0xfc2328,
+    0x0363b8,0xfc97b1,0x037fa3,0xfc8baa,0x035b8e,0xfcaf87,0x034795,0xfcb39c,
+    0x0313d4,0xfce7dd,0x030fcf,0xfcfbc6,0x032be2,0xfcdfeb,0x0337f9,0xfcc3f0,
+    0x0242d0,0xfdb6d9,0x025ecb,0xfdaac2,0x027ae6,0xfd8eef,0x0266fd,0xfd92f4,
+    0x0232bc,0xfdc6b5,0x022ea7,0xfddaae,0x020a8a,0xfdfe83,0x021691,0xfde298,
+    0x02a208,0xfd5601,0x02be13,0xfd4a1a,0x029a3e,0xfd6e37,0x028625,0xfd722c,
+    0x02d264,0xfd266d,0x02ce7f,0xfd3a76,0x02ea52,0xfd1e5b,0x02f649,0xfd0240,
+    0x0706c0,0xf8f2c9,0x071adb,0xf8eed2,0x073ef6,0xf8caff,0x0722ed,0xf8d6e4,
+    0x0776ac,0xf882a5,0x076ab7,0xf89ebe,0x074e9a,0xf8ba93,0x075281,0xf8a688,
+    0x07e618,0xf81211,0x07fa03,0xf80e0a,0x07de2e,0xf82a27,0x07c235,0xf8363c,
+    0x079674,0xf8627d,0x078a6f,0xf87e66,0x07ae42,0xf85a4b,0x07b259,0xf84650,
+    0x06c770,0xf93379,0x06db6b,0xf92f62,0x06ff46,0xf90b4f,0x06e35d,0xf91754,
+    0x06b71c,0xf94315,0x06ab07,0xf95f0e,0x068f2a,0xf97b23,0x069331,0xf96738,
+    0x0627a8,0xf9d3a1,0x063bb3,0xf9cfba,0x061f9e,0xf9eb97,0x060385,0xf9f78c,
+    0x0657c4,0xf9a3cd,0x064bdf,0xf9bfd6,0x066ff2,0xf99bfb,0x0673e9,0xf987e0,
+    0x0485a0,0xfb71a9,0x0499bb,0xfb6db2,0x04bd96,0xfb499f,0x04a18d,0xfb5584,
+    0x04f5cc,0xfb01c5,0x04e9d7,0xfb1dde,0x04cdfa,0xfb39f3,0x04d1e1,0xfb25e8,
+    0x046578,0xfb9171,0x047963,0xfb8d6a,0x045d4e,0xfba947,0x044155,0xfbb55c,
+    0x041514,0xfbe11d,0x04090f,0xfbfd06,0x042d22,0xfbd92b,0x043139,0xfbc530,
+    0x054410,0xfab019,0x05580b,0xfaac02,0x057c26,0xfa882f,0x05603d,0xfa9434,
+    0x05347c,0xfac075,0x052867,0xfadc6e,0x050c4a,0xfaf843,0x051051,0xfae458,
+    0x05a4c8,0xfa50c1,0x05b8d3,0xfa4cda,0x059cfe,0xfa68f7,0x0580e5,0xfa74ec,
+    0x05d4a4,0xfa20ad,0x05c8bf,0xfa3cb6,0x05ec92,0xfa189b,0x05f089,0xfa0480,
+};
 static uint32_t sx_crc(const uint8_t *frame,int length) {
     uint32_t s=0;
-    for (int j=0;j<length;j++) {
-        s^=(uint32_t)frame[j]<<16;
-        for (int k=0;k<8;k++) s=((s<<1)^((s&0x800000)?0xfff409:0))&0xffffff;
-    }
+    for (int j=0;j<length;j++) s=((s<<8)&0xffffff)^sx_crc_table[((s>>16)^frame[j])&0xff];
     return s;
 }
 
@@ -121,10 +184,39 @@ static void traceback(const sx_workspace *w,int state,int change,uint8_t *frame,
 /* Retain at most eight distinct paths across every frame timing. No CRC
  * enters selection or ranking. A deviation follows the second predecessor
  * at one trellis state and then its maximum-likelihood predecessor chain. */
+static int retain_rejects(const sx_list_workspace *w,int cost) {
+    return cost>=SX_INF || (w->count==SX_ALTERNATIVES && cost>=w->selected[w->count-1].cost);
+}
+static void retain_frame(sx_list_workspace *w,const uint8_t *frame,int cost);
 static void retain(sx_list_workspace *w,int final,int change,int cost) {
-    if(cost>=SX_INF || (w->count==SX_ALTERNATIVES && cost>=w->selected[w->count-1].cost)) return;
+    if(retain_rejects(w,cost)) return;
     uint8_t frame[14];
     traceback(&w->base,final,change,frame,112);
+    retain_frame(w,frame,cost);
+}
+
+/* A deviation at bit `change` shares every later state and output bit with
+ * the best path, so only the bits below it need a fresh traceback. `state`
+ * is the best path's state at that bit; `best` is its decoded word. This
+ * gives exactly the word traceback(final,change) would. */
+static void retain_deviation(sx_list_workspace *w,const uint8_t *best,int change,int state,int cost) {
+    if(retain_rejects(w,cost)) return;
+    uint8_t frame[14];
+    for(int k=0;k<14;k++)frame[k]=best[k];
+    state=(state>>1)+32*(w->base.decisions[change][state]^1);
+    for(int n=change-1;n>=0;n--){
+        int bit=n+3;
+        if(bit<112){  /* The last three trellis steps carry no frame bit. */
+            int mask=1<<(7-(bit&7));
+            if(state&1) frame[bit>>3]|=mask; else frame[bit>>3]&=~mask;
+        }
+        state=(state>>1)+32*w->base.decisions[n][state];
+    }
+    frame[0]=(frame[0]&0x1f)|((state&7)<<5);
+    retain_frame(w,frame,cost);
+}
+
+static void retain_frame(sx_list_workspace *w,const uint8_t *frame,int cost) {
     int at=0;
     while(at<w->count){
         int same=1;
@@ -148,9 +240,11 @@ static void retain(sx_list_workspace *w,int final,int change,int cost) {
 
 static void alternate_paths(sx_list_workspace *w,int final) {
     int state=final,best=w->base.costs[0][final];
+    uint8_t word[14];
+    traceback(&w->base,final,-1,word,112);
     for(int n=111;n>=0;n--){
         int delta=w->delta[n][state];
-        retain(w,final,n,best+delta);
+        retain_deviation(w,word,n,state,best+delta);
         state=(state>>1)+32*w->base.decisions[n][state];
     }
     for(int k=0;k<64;k++)
@@ -215,29 +309,87 @@ static int decode_one(const uint8_t *raw,const sx_model *m,sx_workspace *w,
         } else if(begin==j) {
             memset(branch,0,sizeof(branch));
         } else {
-            const int16_t *expected=m->expected[ticks[begin]-start][edge];
-            for(int s=0;s<128;s++) {
-                int error=w->obs[begin]-expected[s];
-                branch[s]=error*error;
-            }
-            for(int k=begin+1;k<j;k++) {
-                expected=m->expected[ticks[k]-start][edge];
-                for(int s=0;s<128;s++) {
-                    int error=w->obs[k]-expected[s];
-                    branch[s]+=error*error;
+            /* Most bits hold one to three readings. Keep each state's sum in a
+             * register across them instead of storing branch[] once per
+             * reading: on the 64 MHz T-Echo this loop is most of the decode. */
+            const int count=j-begin;
+            const int16_t *e0=m->expected[ticks[begin]-start][edge];
+            const int o0=w->obs[begin];
+            /* Two states per step with packed 16-bit lanes. Observations lie in
+             * [-220,900] and expected values in [13,136], so every difference
+             * fits a lane and the sums of squares fit 32 bits. */
+            const uint32_t p0=sx_pack(o0,o0);
+            if(count==1) {
+                for(int s=0;s<128;s+=2) {
+                    uint32_t d=sx_ssub16(p0,sx_load2(e0+s));
+                    branch[s]=sx_smulbb(d,d); branch[s+1]=sx_smultt(d,d);
+                }
+            } else if(count==2) {
+                const int16_t *e1=m->expected[ticks[begin+1]-start][edge];
+                const uint32_t p1=sx_pack(w->obs[begin+1],w->obs[begin+1]);
+                for(int s=0;s<128;s+=2) {
+                    uint32_t d0=sx_ssub16(p0,sx_load2(e0+s)), d1=sx_ssub16(p1,sx_load2(e1+s));
+                    uint32_t lo=sx_pkhbt(d0,d1), hi=sx_pkhtb(d1,d0);
+                    branch[s]=sx_smuad(lo,lo); branch[s+1]=sx_smuad(hi,hi);
+                }
+            } else {
+                const int16_t *e1=m->expected[ticks[begin+1]-start][edge];
+                const int16_t *e2=m->expected[ticks[begin+2]-start][edge];
+                const uint32_t p1=sx_pack(w->obs[begin+1],w->obs[begin+1]);
+                const uint32_t p2=sx_pack(w->obs[begin+2],w->obs[begin+2]);
+                for(int s=0;s<128;s+=2) {
+                    uint32_t d0=sx_ssub16(p0,sx_load2(e0+s)), d1=sx_ssub16(p1,sx_load2(e1+s));
+                    uint32_t d2=sx_ssub16(p2,sx_load2(e2+s));
+                    uint32_t lo=sx_pkhbt(d0,d1), hi=sx_pkhtb(d1,d0);
+                    branch[s]=sx_smlabb(d2,d2,sx_smuad(lo,lo));
+                    branch[s+1]=sx_smlatt(d2,d2,sx_smuad(hi,hi));
+                }
+                for(int k=begin+3;k<j;k++) {
+                    const int16_t *expected=m->expected[ticks[k]-start][edge];
+                    const uint32_t p=sx_pack(w->obs[k],w->obs[k]);
+                    for(int s=0;s<128;s+=2) {
+                        uint32_t d=sx_ssub16(p,sx_load2(expected+s));
+                        branch[s]=sx_smlabb(d,d,branch[s]); branch[s+1]=sx_smlatt(d,d,branch[s+1]);
+                    }
                 }
             }
         }
-        for (int state=0;state<64;state++) {
-            int a=old[state>>1]+branch[state],b=old[32+(state>>1)]+branch[state+64];
-            if(n<w->known_n){
-                int mask=w->known_mask[n],value=w->known_value[n];
-                if((state&mask)!=value)a=SX_INF;
-                if(((state+64)&mask)!=value)b=SX_INF;
+        uint8_t *decided=w->decisions[n];
+        if(n>=w->known_n && alternatives) {
+            /* The list decoder's common case: the same paired add-compare-
+             * select as below, also recording each state's survivor margin. */
+            int32_t *delta=alternatives->delta[n];
+            for (int half=0;half<32;half++) {
+                const int lo=old[half], hi=old[32+half];
+                const int s0=2*half, s1=s0+1;
+                int a=lo+branch[s0], b=hi+branch[s0+64];
+                delta[s0]=a>b?a-b:b-a; decided[s0]=(uint8_t)(b<a); next[s0]=b<a?b:a;
+                a=lo+branch[s1]; b=hi+branch[s1+64];
+                delta[s1]=a>b?a-b:b-a; decided[s1]=(uint8_t)(b<a); next[s1]=b<a?b:a;
             }
-            if(alternatives)alternatives->delta[n][state]=a>b?a-b:b-a;
-            w->decisions[n][state]=(uint8_t)(b<a);
-            next[state]=b<a?b:a;
+        } else if(n<w->known_n || alternatives) {
+            for (int state=0;state<64;state++) {
+                int a=old[state>>1]+branch[state],b=old[32+(state>>1)]+branch[state+64];
+                if(n<w->known_n){
+                    int mask=w->known_mask[n],value=w->known_value[n];
+                    if((state&mask)!=value)a=SX_INF;
+                    if(((state+64)&mask)!=value)b=SX_INF;
+                }
+                if(alternatives)alternatives->delta[n][state]=a>b?a-b:b-a;
+                decided[state]=(uint8_t)(b<a);
+                next[state]=b<a?b:a;
+            }
+        } else {
+            /* Past the known header bits, without alternatives: the plain
+             * add-compare-select, two states per pass sharing one parent pair. */
+            for (int half=0;half<32;half++) {
+                const int lo=old[half], hi=old[32+half];
+                const int s0=2*half, s1=s0+1;
+                int a=lo+branch[s0], b=hi+branch[s0+64];
+                decided[s0]=(uint8_t)(b<a); next[s0]=b<a?b:a;
+                a=lo+branch[s1]; b=hi+branch[s1+64];
+                decided[s1]=(uint8_t)(b<a); next[s1]=b<a?b:a;
+            }
         }
     }
     int state=0;
@@ -252,6 +404,67 @@ static int same_ticks(const int16_t *left, const int16_t *right, int n) {
     for(int k=0;k<n;k++) if(left[k]!=right[k]) return 0;
     return 1;
 }
+
+/* Most of the 72 stored timing grids repeat an earlier one moved by whole
+ * samples: from its first reading at or after the preamble start, grid 23
+ * reads the same ticks as grid 0 does one sample later. Two trials that start
+ * those ticks at the same sample compute the same observations, quiet level,
+ * gain, preamble error and trellis. `origin` names the first grid with each
+ * tick sequence (itself when none); `first` is a grid's first tick >= 0. */
+typedef struct {
+    const sx_model *model;
+    uint8_t origin[SX_TEMPLATES], first[SX_TEMPLATES];
+} sx_origins;
+
+static int first_tick(const sx_model *m, int grid) {
+    const int16_t *ticks = m->ticks+grid*m->fetches;
+    int first = 0;
+    while (first < m->fetches && ticks[first] < 0) first++;
+    return first;
+}
+
+/* The T-Echo decodes with few models and has little RAM: 148 bytes each. */
+#ifdef DECODER_LEAN
+#define SX_ORIGIN_MODELS 4
+#else
+#define SX_ORIGIN_MODELS 8
+#endif
+static const sx_origins *grid_origins(const sx_model *m) {
+    static sx_origins cache[SX_ORIGIN_MODELS];
+    static unsigned next;
+    for (unsigned i = 0; i < SX_ORIGIN_MODELS; i++) if (cache[i].model == m) return &cache[i];
+    sx_origins *o = &cache[next++ % SX_ORIGIN_MODELS];
+    for (int g = 0; g < SX_TEMPLATES; g++) {
+        const int16_t *ticks = m->ticks+g*m->fetches;
+        int first = first_tick(m, g);
+        o->first[g] = (uint8_t)first;
+        o->origin[g] = (uint8_t)g;
+        for (int i = 0; i < g; i++) {
+            int start = o->first[i], n = m->fetches-(first > start ? first : start);
+            if (same_ticks(ticks+first, m->ticks+i*m->fetches+start, n)) { o->origin[g] = (uint8_t)i; break; }
+        }
+    }
+    o->model = m;
+    return o;
+}
+
+/* Whether trial (at, grid) repeats one of its origin grid already scored in
+ * the window [low, high]: the same samples, ticks and bounds. */
+static int shifted_repeat(const sx_model *m, const sx_origins *o, int grid, int at,
+                          int low, int high, size_t n) {
+    int origin = o->origin[grid];
+    if (origin == grid) return 0;
+    int moved = at+o->first[grid]-o->first[origin];
+    return moved >= low && moved <= high && moved >= 0 && (size_t)(moved+m->fetches) <= n;
+}
+
+/* The ranked path search needs each timing's full trellis (decisions and
+ * margins). Lean decoding runs it straight after that timing's list decode
+ * instead of decoding the timing a second time later; ranked_header sets
+ * this for the duration of one call. */
+static int (*rank_inline)(void *ctx, uint8_t *frame);
+static void *rank_inline_ctx;
+static int rank_inline_timings;
 
 static int tried_timing(const sx_model *m, const sx_trial *trials, int index) {
     const sx_trial *q = &trials[index];
@@ -297,7 +510,7 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         w->known_mask[t]=mask;
         w->known_value[t]=value;
     }
-    uint32_t signatures[SX_TEMPLATES];
+    const sx_origins *origins=distinct?grid_origins(m):NULL;
     /* Several timing grids place the body in exactly the same samples.
      * The nine possible starts around this anchor then have the same gain
      * and quiet level. Only the preamble fit depends on the grid phase. */
@@ -308,17 +521,9 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         const int16_t *ticks=m->ticks+ph*m->fetches;
         int first=0,body=0,stop=0,pre_end=0;
         for (int k=1;k<m->fetches;k++) if(ticks[k]<ticks[k-1]) return -1;
-        if(distinct){
-            uint32_t hash=2166136261u;
-            for(int k=0;k<m->fetches;k++)hash=(hash^(uint16_t)ticks[k])*16777619u;
-            signatures[ph]=hash;
-            int duplicate=0;
-            for(int t=0;t<ph;t++)if(signatures[t]==hash){
-                const int16_t *other=m->ticks+t*m->fetches;
-                if(same_ticks(ticks,other,m->fetches)){duplicate=1;break;}
-            }
-            if(duplicate)continue;
-        }
+        /* Distinct timings skip a grid that repeats an earlier one at the same
+         * start, and a moved copy at a start already scored below. */
+        if(distinct && origins->origin[ph]!=ph && origins->first[ph]==origins->first[origins->origin[ph]]) continue;
         while (first<m->fetches && ticks[first]<0) first++;
         /* The saved prefix includes five DF17 bits. A bench word shares
          * the actual eight-microsecond preamble only. */
@@ -340,6 +545,7 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
             }
             int floor=floors[slot], gain=gains[slot];
             if(gain<=51) continue;
+            if(distinct && shifted_repeat(m,origins,ph,at,low,anchor+4,n)) continue;
             int32_t error=0;
             for(int k=first;k<pre_end;k++) {
                 int x=64*(ratio_at(m,floor,raw[at+k])-256)/gain-m->pre[ticks[k]];
@@ -364,6 +570,10 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         /* Preserve the timing rank, all alternatives and the final unchecked output. */
         if(!distinct && i+1<count && tried_timing(m,w->chosen,i)) continue;
         if(decode_one(raw,m,w,q,frame,alternatives,bits))return i+1;
+        if(rank_inline && i<rank_inline_timings){
+            int rank=rank_inline(rank_inline_ctx,frame);
+            if(rank)return 1000*(i+1)+rank;
+        }
     }
     if(alternatives)for(int i=0;i<alternatives->count;i++){
         if(check_selected_format(alternatives->selected[i].frame,112,df)){

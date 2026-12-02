@@ -2,7 +2,16 @@
  * slightly wrong for the data. Try every nearby timing on a single measured
  * 1090 MHz response. Keep four by whole-reply cost for the ranked search.
  * A small amplitude adjustment recovered a recorded miss on the coax bench. */
-enum { KEEP_TIMINGS = 4, SAMPLE_RADIUS = 4 };
+enum { KEEP_TIMINGS = LEAN ? 5 : 4, SAMPLE_RADIUS = 4 };
+/* In 56 minutes of T-Echo field captures (data/techo-captures branch,
+ * techo-20261202a) every whole-reply decode came from a timing 0 to 2
+ * samples before the preamble anchor, none from -4, -3 or +1 in over 2,800
+ * kept fits there. Lean (T-Echo) tries -2..0 instead of -4..+4: half the
+ * trellis work of -4..+1, and the four kept fits are no longer crowded out
+ * by timings that never decode, which found 27 more frames on that corpus.
+ * There, the ranked search on each kept fit added frames: 588 with none,
+ * then 618, 624, 644, 661 and 665 with five; a sixth found none. Lean keeps
+ * five, for about 3% more whole-reply time. */
 typedef struct { sx_trial trial; int cost; } Fit;
 
 static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
@@ -12,15 +21,6 @@ static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
     else (*used)++;
     while (i && best[i-1].cost > cost) { best[i] = best[i-1]; i--; }
     best[i] = (Fit){trial, cost};
-}
-
-/* The 72 stored timing grids include duplicates. At a fixed sample offset
- * two identical grids predict the same waveform, so evaluate it once. */
-static bool duplicate_grid(const sx_model *m, int grid) {
-    const int16_t *ticks = m->ticks + grid*m->fetches;
-    for (int i = 0; i < grid; i++)
-        if (same_ticks(ticks, m->ticks + i*m->fetches, m->fetches)) return true;
-    return false;
 }
 
 /* If two fits give different valid messages, report an ambiguous trace. */
@@ -43,16 +43,23 @@ static int fit_whole_reply(const uint8_t raw[SAMPLES], int anchor, uint8_t resul
     int used = 0;
     bool found = false;
     uint8_t word[14];
+    const sx_origins *origins = grid_origins(m);
+    const int low = anchor-(LEAN ? 2 : SAMPLE_RADIUS), high = anchor+(LEAN ? 0 : SAMPLE_RADIUS);
     for (int grid = 0; grid < m->templates; grid++) {
-        if (duplicate_grid(m, grid)) continue;
+        /* An exact repeat of an earlier grid, or a moved one (see grid_origins). */
+        if (origins->origin[grid] != grid && origins->first[grid] == origins->first[origins->origin[grid]]) continue;
         const int16_t *ticks = m->ticks + grid*m->fetches;
         int first = 0, prefix = 0, body = 0, stop = 0;
         while (ticks[first] < 0) first++;
         while (ticks[prefix] < 13*SX_PHASES) prefix++;
         while (ticks[body] < 8*SX_PHASES) body++;
         while (ticks[stop] < 120*SX_PHASES) stop++;
-        for (int at = anchor-SAMPLE_RADIUS; at <= anchor+SAMPLE_RADIUS; at++) {
+        for (int at = low; at <= high; at++) {
             if (at < 0 || at+m->fetches > SAMPLES || at+stop+13 > SAMPLES) continue;
+            if (shifted_repeat(m, origins, grid, at, low, high, SAMPLES)) continue;
+            /* The rest of a moved grid's trials are its origin read later than
+             * `high`. Lean skips them too: none decoded in the recordings. */
+            if (LEAN && origins->origin[grid] != grid) continue;
             int floor = quiet(raw+at+stop), sum = 0;
             for (int k = body; k < stop; k++) sum += ratio_at(m, floor, raw[at+k]);
             int gain = sum/(stop-body)-256;

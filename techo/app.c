@@ -3,6 +3,11 @@
 #include "board.h"
 #include "radio.h"
 #include "sleep.h"
+#include "trigger.h"
+#include "radio_bus.h"
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "dev"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -20,8 +25,17 @@ static atomic_uint idle_polls;
 static QueueHandle_t captures, results, pages;
 static atomic_uint requested=DEFAULT_HZ, applied, failed, bursts, polls, retries, dropped;
 static atomic_uint filtered, deferred;
+/* The radio task owns the trigger. USB asks for a fixed margin through
+ * trigger_request (0 means automatic) and reads the result in margin_now. */
+static Trigger trigger;
+static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
+static atomic_bool trigger_auto;
 static atomic_int radio_error, decoder_ok;
-static atomic_bool ready, watching, painted;
+/* Decoder cost, for the "perf" command. */
+static atomic_uint decoded, decode_us_max;
+/* Cortex-M4 has no 64-bit atomics: guard the total with a critical section. */
+static uint64_t decode_us_total;
+static atomic_bool ready, watching, painted, timing_wanted;
 static Scope scope;
 static uint32_t boot, saved=DEFAULT_HZ;
 static bool mounted, trace_ok=true;
@@ -86,6 +100,7 @@ static int arm(Capture *c) {
         } else c->dial_hz=hz;
     }
     int err=radio_calibrate(&c->floor,&c->threshold);
+    if (!err) c->threshold=trigger_level(c->floor,trigger.margin);
     if (!err) err=radio_arm(c->threshold);
     if (!err) atomic_store(&applied,c->dial_hz);
     return err;
@@ -93,6 +108,7 @@ static int arm(Capture *c) {
 
 static int receive(void) {
     Capture c={.dial_hz=DEFAULT_HZ};
+    trigger_init(&trigger);
     int err=radio_start(false);
     if (err || (err=arm(&c))) return err;
     atomic_store(&ready,true);
@@ -134,6 +150,12 @@ static int receive(void) {
                 atomic_fetch_add(&dropped,1);
             }
             bench_record(&c,admission);
+            unsigned wanted=atomic_exchange(&trigger_request,TRIGGER_UNCHANGED);
+            if (wanted!=TRIGGER_UNCHANGED) trigger_set(&trigger,wanted,now);
+            /* The radio is already rearmed. The new level applies next time. */
+            c.threshold=trigger_level(c.floor,trigger_update(&trigger,now,admission!=QUEUED));
+            atomic_store(&margin_now,trigger.margin);
+            atomic_store(&trigger_auto,trigger.automatic);
         }
         if (stopping) return 0;  /* Hand off the last completed waveform before stopping. */
         if (recalibrate) {
@@ -170,12 +192,45 @@ static void publish(const Result *r) {
     if (!r->length) last_power=r->capture.last_ms;
     xQueueSend(results,r,r->length?portMAX_DELAY:0);
 }
+static void decode_timed(const Capture *c) {
+    uint32_t start=radio_clock_us();
+    decoder_capture(c);
+    uint32_t took=radio_clock_us()-start;
+    atomic_fetch_add(&decoded,1);
+    taskENTER_CRITICAL(); decode_us_total+=took; taskEXIT_CRITICAL();
+    if (took>atomic_load(&decode_us_max)) atomic_store(&decode_us_max,took);
+}
+
+/* "mem": free heap and the least free stack each task has had, in bytes. */
+static void memory_report(void) {
+    enum { MOST=16 };
+    static TaskStatus_t tasks[MOST];
+    char line[64];
+    snprintf(line,sizeof(line),"SXMEM heap=%d tasks=%u\n",board_free_heap(),(unsigned)uxTaskGetNumberOfTasks());
+    board_print(line);
+    UBaseType_t n=uxTaskGetSystemState(tasks,MOST,NULL);
+    for (UBaseType_t i=0;i<n;i++) {
+        snprintf(line,sizeof(line),"SXTASK %s stack_free=%u\n",tasks[i].pcTaskName,(unsigned)tasks[i].usStackHighWaterMark*4);
+        board_print(line);
+    }
+}
+
 static void decoder_task(void *arg) {
     (void)arg;
     bool ok=decoder_init(publish) && decoder_self_test();
     atomic_store(&decoder_ok,ok?1:-1);
     Capture c;
+    /* Field counts on 54149f2: a deferred step every 4th capture cost 98
+     * decoder-seconds per frame found, against 4-15 for fresh captures. */
+    enum { IDLE_EVERY=16 };
+    unsigned since_idle=0;
     for (;;) {
+        if (ok && atomic_exchange(&timing_wanted,false)) {
+            uint32_t good,bad; char msg[96];
+            decoder_timing(5,radio_clock_us,&good,&bad);
+            snprintf(msg,sizeof(msg),"SXTIMING reps=5 good_us=%lu bad_us=%lu\n",(unsigned long)(good/5),(unsigned long)(bad/5));
+            board_print(msg);
+        }
         /* Once the producer is stopped, this pass can safely certify that
          * neither queue has work left. Check before looking at either one. */
         bool stopped=atomic_load(&sleep_control.phase)==RADIO_STOPPED;
@@ -183,11 +238,16 @@ static void decoder_task(void *arg) {
         if (!ok) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             vTaskDelay(pdMS_TO_TICKS(100));
-        } else if (xQueueReceive(captures,&c,0)) decoder_capture(&c);
+        } else if (xQueueReceive(captures,&c,0)) {
+            decode_timed(&c);
+            /* A busy queue never empties, so deferred fits would never run.
+             * Give them one step after every few fresh captures. */
+            if (++since_idle>=IDLE_EVERY) { since_idle=0; decoder_idle(now); }
+        }
         else if (!decoder_idle(now)) {
             if (stopped) sleep_decoder_idle(&sleep_control,now);
             atomic_fetch_add(&idle_polls,1);
-            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decoder_capture(&c);
+            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decode_timed(&c);
         }
         atomic_store(&deferred,decoder_evictions());
     }
@@ -259,14 +319,21 @@ static void console(const Page *last_page) {
         if (!used) continue;
         line[used]=0; used=0;
         if (!strcmp(line,"status")) {
-            char msg[384];
-            snprintf(msg,sizeof(msg),"SXSTATUS %08"PRIx32" ready=%d selftest=%d bursts=%u polls=%u queue_full=%u filtered=%u deferred_drops=%u idle_polls=%u retries=%u error=%d log=%d oled=%d dial=%u saved=%u menu=%d heap=%d usb=%d adc_mv=%u quiet_s=%lu\n",
+            char msg[448];
+            snprintf(msg,sizeof(msg),"SXSTATUS %08"PRIx32" ready=%d selftest=%d bursts=%u polls=%u queue_full=%u filtered=%u deferred_drops=%u idle_polls=%u retries=%u error=%d log=%d oled=%d dial=%u saved=%u menu=%d heap=%d usb=%d adc_mv=%u quiet_s=%lu trigger_half_db=%u trigger=%s ble=%d\n",
                 boot,(int)atomic_load(&ready),atomic_load(&decoder_ok),atomic_load(&bursts),
                 atomic_load(&polls),atomic_load(&dropped),atomic_load(&filtered),atomic_load(&deferred),atomic_load(&idle_polls),
                 atomic_load(&retries),atomic_load(&radio_error),
                 mounted && trace_ok,(int)atomic_load(&painted),atomic_load(&applied),(unsigned)saved,menu.open,board_free_heap(),
-                battery.level==BATTERY_USB,battery.mv,(unsigned long)((uptime_ms()-sleep_control.last_packet)/1000));
-            board_print(msg);
+                battery.level==BATTERY_USB,battery.mv,(unsigned long)((uptime_ms()-sleep_control.last_packet)/1000),
+                atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed",ble_state());
+            board_print(msg); ble_print(msg);
+        } else if (!strncmp(line,"trigger ",8)) {
+            /* "trigger auto", or a fixed level in half-dB steps above the floor. */
+            char *end;
+            unsigned long half_db=strtoul(line+8,&end,10);
+            if (!strcmp(line+8,"auto")) atomic_store(&trigger_request,0);
+            else if (!*end && half_db>0) atomic_store(&trigger_request,(unsigned)half_db);
         } else if (!strcmp(line,"trace arm")) {
             /* Reserve the few kilobytes only for a requested bench run.
              * The radio task is always higher priority on this single core. */
@@ -285,6 +352,54 @@ static void console(const Page *last_page) {
             free(bench);
             bench=NULL;
         } else if (!strcmp(line,"dump")) { board_print(mounted && journal_dump() ? "SXEND\n" : "SXERROR reading journal\n"); }
+        else if (!strcmp(line,"fs")) journal_report(mounted);
+        else if (!strcmp(line,"fs format yes")) {
+            /* Refuse while mounted: other tasks may be writing the journal. */
+            if (mounted) board_print("SXERROR journal is mounted\n");
+            else { uint32_t hz=saved; mounted=journal_format(&hz); if (mounted) trace_ok=true; journal_report(mounted); }
+        }
+        else if (!strcmp(line,"mem")) memory_report();
+        else if (!strncmp(line,"rise",4) && (line[4]==0 || line[4]==' ')) {
+            /* "rise" shows, "rise <fit> [<whole> [<defer> [<history>]]]" sets the burst cut-offs. */
+            int v[4]={-1,-1,-1,-1};
+            char *at=line+4;
+            for (int i=0; i<4 && *at; i++) { char *end; v[i]=(int)strtol(at,&end,10); if (end==at) { v[0]=99; break; } at=end; }
+            if (v[0] > 64 || v[1] > 64 || v[2] > 64 || v[3] > 64) board_print("SXERROR rise 0..64\n");
+            else {
+                decoder_set_rises(v[0],v[1],v[2],v[3]);
+                decoder_rises(&v[0],&v[1],&v[2],&v[3]);
+                char msg[64];
+                snprintf(msg,sizeof(msg),"SXRISE fit=%d whole=%d defer=%d history=%d\n",v[0],v[1],v[2],v[3]);
+                board_print(msg);
+            }
+        }
+        else if (!strcmp(line,"bench on")) { decoder_set_bench(true); board_print("SXBENCH on\n"); }
+        else if (!strcmp(line,"bench off")) { decoder_set_bench(false); board_print("SXBENCH off\n"); }
+        else if (!strcmp(line,"info")) {
+            char msg[128];
+            /* newlib-nano printf has no %llx: print the ID as two halves. */
+            uint64_t id=board_device_id();
+            snprintf(msg,sizeof(msg),"SXINFO board=techo version=%s id=%08lx%08lx chip=nrf52840 wifi=0 ble=%d bench=%d\n",
+                     FIRMWARE_VERSION,(unsigned long)(id>>32),(unsigned long)(id&0xffffffffu),
+                     ble_state()>0?1:0,decoder_bench()?1:0);
+            board_print(msg); ble_print(msg);
+        }
+        else if (!strcmp(line,"timing")) atomic_store(&timing_wanted,true);
+        else if (!strcmp(line,"perf")) {
+            unsigned n=atomic_load(&decoded);
+            taskENTER_CRITICAL(); uint64_t total=decode_us_total; taskEXIT_CRITICAL();
+            char msg[128];
+            snprintf(msg,sizeof(msg),"SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lu\n",
+                     n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(unsigned long)uptime_ms());
+            board_print(msg);
+            char prof[256];
+            decoder_profile(prof,sizeof(prof));
+            board_print(prof);
+            decoder_hits(prof,sizeof(prof));
+            board_print(prof);
+            decoder_ranks(prof,sizeof(prof));
+            board_print(prof);
+        }
         else if (!strcmp(line,"paper")) board_paper_status();
         else if (!strcmp(line,"paper clean")) { cleaning++; redraw=true; }
         else if (!strcmp(line,"bootloader")) board_bootloader();
@@ -322,6 +437,9 @@ static void field_task(void *arg) {
                 if ((r.word[0]>>3)==2) c.test_count=++test_count;
                 history_add(c); redraw=true;
             }
+            /* Stream aircraft words live, for readsb, dump1090 or the apps. */
+            char avr[40];
+            if (avr_line(avr,sizeof(avr),&r)) { board_print(avr); ble_print(avr); }
             if (mounted) trace_ok=journal_save(&r,boot,test_count);
         }
         int64_t now=uptime_ms();
@@ -391,8 +509,10 @@ void techo_start(void) {
     pages=xQueueCreate(1,sizeof(Page));
     if (!captures || !results || !pages ||
         xTaskCreate(display_task,"paper",1100,NULL,1,NULL)!=pdPASS ||
-        xTaskCreate(field_task,"field",2000,NULL,2,NULL)!=pdPASS ||
-        xTaskCreate(decoder_task,"decode",4500,NULL,1,NULL)!=pdPASS ||
+        /* Stacks in words, from "mem" on a running board (2026-12-01): decode
+         * used 3.6 KiB and field 2.8 KiB, so these keep over 2 KiB spare. */
+        xTaskCreate(field_task,"field",1400,NULL,2,NULL)!=pdPASS ||
+        xTaskCreate(decoder_task,"decode",2000,NULL,1,NULL)!=pdPASS ||
         xTaskCreate(radio_task,"radio",1100,NULL,3,NULL)!=pdPASS) {
         for (;;) { board_print("SXERROR task memory\n"); vTaskDelay(pdMS_TO_TICKS(1000)); }
     }

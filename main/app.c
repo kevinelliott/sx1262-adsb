@@ -9,6 +9,8 @@
 #include "display.h"
 #include "storage.h"
 #include "tuning.h"
+#include "trigger.h"
+#include "net.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "driver/gpio.h"
@@ -21,6 +23,7 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -39,6 +42,10 @@ static void wake_radio(void *task) { xTaskNotifyGive((TaskHandle_t)task); }
  * the synthesizer. "Applied" means calibration and rearming both succeeded. */
 static atomic_uint requested_hz=DEFAULT_HZ, applied_hz, failed_hz;
 static atomic_bool watching;
+/* Owned by the radio task. USB sets trigger_request (0 = automatic). */
+static Trigger trigger;
+static atomic_uint trigger_request=TRIGGER_UNCHANGED, margin_now=TRIGGER_MIN;
+static atomic_bool trigger_auto;
 static Menu menu;
 static uint32_t saved_hz=DEFAULT_HZ;
 static bool settings_ok;
@@ -82,6 +89,7 @@ static esp_err_t arm_channel(Capture *c) {
         }
     }
     esp_err_t err=radio_calibrate(&c->floor,&c->threshold);
+    if (err==ESP_OK) c->threshold=trigger_level(c->floor,trigger.margin);
     if (err==ESP_OK) err=radio_arm(c->threshold);
     if (err==ESP_OK) atomic_store(&applied_hz,c->dial_hz);
     return err;
@@ -102,6 +110,7 @@ static esp_err_t sample_scope(uint32_t hz, int64_t now, const Capture *burst) {
 
 static esp_err_t listen(void) {
     Capture c={.dial_hz=DEFAULT_HZ};
+    trigger_init(&trigger);
     esp_err_t err=radio_start(false);
     if (err==ESP_OK) err=arm_channel(&c);
     if (err!=ESP_OK) return err;
@@ -136,14 +145,22 @@ static esp_err_t listen(void) {
         if (state==SCAN_COMPLETE) {
             unsigned waiting=uxQueueMessagesWaiting(captures);
             ReplyShape needed=waiting<QUEUE_DEPTH/2 ? SHORT_REPLY : LONG_REPLY;
+            bool pressure=true;
             if (waiting>=UNCHECKED && decoder_candidate(&c)<needed) {
                 atomic_fetch_add(&filtered,1);
             } else if (xQueueSend(captures,&c,0)!=pdTRUE) {
                 atomic_fetch_add(&full_queue,1);
             } else {
+                pressure=false;
                 unsigned depth=uxQueueMessagesWaiting(captures);
                 if (depth>atomic_load(&high_water)) atomic_store(&high_water,depth);
             }
+            unsigned wanted=atomic_exchange(&trigger_request,TRIGGER_UNCHANGED);
+            if (wanted!=TRIGGER_UNCHANGED) trigger_set(&trigger,wanted,now);
+            /* Already rearmed above. The new level applies to the next arm. */
+            c.threshold=trigger_level(c.floor,trigger_update(&trigger,now,pressure));
+            atomic_store(&margin_now,trigger.margin);
+            atomic_store(&trigger_auto,trigger.automatic);
         }
         if (recalibrate) {
             if (state==SCAN_ARMED && (err=radio_finish())!=ESP_OK) return err;
@@ -186,13 +203,26 @@ static void report(const Result *r) {
     if (xQueueSend(results,r,r->length?portMAX_DELAY:0)==pdTRUE) last_report=now;
 }
 
+/* Decoder cost, for the "perf" command (same fields as the T-Echo). */
+static atomic_uint decoded, decode_us_max;
+static uint64_t decode_us_total;
+static portMUX_TYPE decode_lock=portMUX_INITIALIZER_UNLOCKED;
+static void decode_timed(const Capture *c) {
+    int64_t start=esp_timer_get_time();
+    decoder_capture(c);
+    unsigned took=(unsigned)(esp_timer_get_time()-start);
+    atomic_fetch_add(&decoded,1);
+    portENTER_CRITICAL(&decode_lock); decode_us_total+=took; portEXIT_CRITICAL(&decode_lock);
+    if (took>atomic_load(&decode_us_max)) atomic_store(&decode_us_max,took);
+}
+
 static void decode_task(void *unused) {
     Capture c;
     while (true) {
-        if (xQueueReceive(captures,&c,0)) decoder_capture(&c);
+        if (xQueueReceive(captures,&c,0)) decode_timed(&c);
         else if (!decoder_idle(now_ms())) {
             atomic_fetch_add(&idle_polls,1);
-            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decoder_capture(&c);
+            if (xQueueReceive(captures,&c,pdMS_TO_TICKS(10))) decode_timed(&c);
         }
         atomic_store(&deferred,decoder_evictions());
         vTaskDelay(1);  /* Let this core's idle task run even in dense traffic. */
@@ -290,15 +320,38 @@ static void console(bool screen_ok) {
                 if (!strcmp(key,"hold")) handle_key(KEY_HOLD);
                 if (!strcmp(key,"double")) handle_key(KEY_DOUBLE);
             }
-            else if (!strcmp(line,"status"))
+            else if (net_command(line)) {}
+            else if (!strcmp(line,"info")) net_info();
+            else if (!strcmp(line,"perf")) {
+                unsigned n=atomic_load(&decoded);
+                portENTER_CRITICAL(&decode_lock); uint64_t total=decode_us_total; portEXIT_CRITICAL(&decode_lock);
+                printf("SXPERF decoded=%u decode_us_avg=%lu decode_us_max=%u decode_ms_total=%lu uptime_ms=%lld\n",
+                       n,(unsigned long)(n?total/n:0),atomic_load(&decode_us_max),(unsigned long)(total/1000),(long long)now_ms());
+                static char prof[320];
+                decoder_profile(prof,sizeof(prof)); fputs(prof,stdout);
+                decoder_hits(prof,sizeof(prof)); fputs(prof,stdout);
+                decoder_ranks(prof,sizeof(prof)); fputs(prof,stdout);
+            }
+            else if (!strcmp(line,"status")) {
+                char wifi[96]="";
+                net_status(wifi,sizeof(wifi));
                 printf("SXSTATUS %08"PRIx32" ready=%u bursts=%u polls=%u queue_peak=%u queue_full=%u filtered=%u idle_polls=%u "
-                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s\n",boot_id,atomic_load(&ready),
+                       "rearm_max_us=%u retries=%u deferred_drops=%u log=%u oled=%u dial=%u saved=%u menu=%u scope_cols=%u scope_samples=%u rssi_code=%d peak_code=%d scope_hits=%u wave_block=%u zoom=%u decoder_ram=%s trigger_half_db=%u trigger=%s%s\n",boot_id,atomic_load(&ready),
                        atomic_load(&bursts),atomic_load(&polls),atomic_load(&high_water),atomic_load(&full_queue),atomic_load(&filtered),atomic_load(&idle_polls),
                        atomic_load(&max_rearm_us),atomic_load(&restarts),atomic_load(&deferred),mounted,screen_ok,atomic_load(&applied_hz),
                        (unsigned)saved_hz,menu.open,menu.open?view.columns:0,menu.open?view.samples:0,
                        menu.open?view.level:-1,menu.open?view.strongest:-1,menu.open?view.triggers:0,
                        menu.open?(unsigned)view.block:0,menu.open && view.zoom,
-                       decoder_workspace_internal()?"internal":"psram");
+                       decoder_workspace_internal()?"internal":"psram",
+                       atomic_load(&margin_now),atomic_load(&trigger_auto)?"auto":"fixed",wifi);
+            }
+            else if (!strncmp(line,"trigger ",8)) {
+                /* "trigger auto", or a fixed level in half-dB steps above the floor. */
+                char *end;
+                unsigned long half_db=strtoul(line+8,&end,10);
+                if (!strcmp(line+8,"auto")) atomic_store(&trigger_request,0);
+                else if (!*end && half_db>0) atomic_store(&trigger_request,(unsigned)half_db);
+            }
             else if (!strncmp(line,"import ",7) && mounted) {
                 bool ok=storage_import(line+7);
                 puts(ok?"SXIMPORT OK":"SXIMPORT ERROR");
@@ -340,6 +393,9 @@ static void field_task(void *unused) {
                 for (int i=0; i<7; i++) printf("%02x",r.word[i]);
                 printf(" %u\n",r.evidence_count);
             }
+            char avr[40];
+            size_t avr_length=avr_line(avr,sizeof(avr),&r);
+            if (avr_length) { fputs(avr,stdout); net_publish(avr,avr_length); }
             if (r.length || now-last_save>=30000) {
                 log_ok=mounted && storage_save(line,r.length!=0);
                 memcpy(trace,r.capture.raw,SAMPLES);
@@ -402,4 +458,5 @@ void app_main(void) {
                     ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreatePinnedToCore(radio_task,"radio",8192,NULL,8,NULL,0)==pdPASS
                     ? ESP_OK : ESP_ERR_NO_MEM);
+    net_start();  /* After the decoder took its RAM. Off unless configured. */
 }

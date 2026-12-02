@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the prebuilt receiver on a 4 MB LilyGO T3-S3 SX1262."""
+"""Install the prebuilt receiver on a LilyGO T3-S3 SX1262 or a Heltec V3."""
 import argparse
 import datetime
 import importlib.util
@@ -23,9 +23,11 @@ def run(args):
     from serial.tools import list_ports
     port = args.port
     if not port:
-        ports = [p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x303a, 0x1001)]
+        # Espressif native USB (T3-S3) or the Heltec V3's CP2102 bridge.
+        ports = [p.device for p in list_ports.comports()
+                 if (p.vid, p.pid) in ((0x303a, 0x1001), (0x10c4, 0xea60))]
         if len(ports) != 1:
-            raise SystemExit("Hold BOOT, tap RESET, then release BOOT on the T3-S3. "
+            raise SystemExit("Hold BOOT (PRG), tap RESET (RST), then release BOOT. "
                              "Connect one board or choose its port with --port PORT.")
         port = ports[0]
     for _, name in IMAGES:
@@ -41,8 +43,11 @@ def run(args):
         installed = header.read_bytes()
         existing = receiver_application(installed)
         if existing and not installed.startswith((HERE / "partitions.bin").read_bytes()):
-            raise SystemExit("The receiver on this board uses a different partition layout. "
-                             "Back it up before migrating its journal.")
+            if not args.new_layout:
+                raise SystemExit("The receiver on this board uses a different partition layout "
+                                 "(an older 960 KiB one without WiFi). Its saved recordings will be "
+                                 "erased. Run again with --new-layout to continue.")
+            existing = False
     if not existing:
         # First install replaces another program and its journal area. Keep
         # the original 4 MB image and check it against flash before erasing.
@@ -51,18 +56,22 @@ def run(args):
         print("Saving the original firmware to", backup, flush=True)
         partial = backup.with_suffix(".partial")
         partial.touch(mode=0o600, exist_ok=False)
-        flash("read_flash", 0, "0x400000", partial)
+        flash("read_flash", 0, args.flash_size, partial)
         flash("verify_flash", 0, partial)
         partial.rename(backup)
-        flash("erase_region", "0x100000", "0xf0000")
+        flash("erase_region", "0x1f0000", "0xf0000")
     args = [s for offset, name in IMAGES for s in (hex(offset), HERE / name)]
     flash("write_flash", "--flash_mode", "dio", "--flash_freq", "80m",
-          "--flash_size", "4MB", *args, reset=True)
+          "--flash_size", "keep", *args, reset=True)
     print("Installed. If the OLED has not started, tap RESET once with BOOT released.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="USB serial port, e.g. COM5 or /dev/ttyACM0")
+    parser.add_argument("--flash-size", default="0x400000",
+                        help="bytes to back up before a first install (Heltec V3: 0x800000)")
+    parser.add_argument("--new-layout", action="store_true",
+                        help="replace an older receiver with the upstream partition layout")
     args = parser.parse_args()
     if not importlib.util.find_spec("esptool"):
         sys.exit("Install the USB flasher first: python -m pip install \"esptool>=4.7,<6\"")

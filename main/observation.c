@@ -55,3 +55,18 @@ void observation(char *line, size_t capacity, const Result *r, uint32_t boot,
         "\"rf_profile\":\"1 MHz / fast RSSI\",\"sampler\":\"onchip\",\"deferred_drops\":%u,\"raw\":\"%s\"%s}",
         boot,c->block,receiver_decimal(now,t),receiver_decimal(c->first_ms,first),receiver_decimal(c->last_ms,last),c->dial_hz,c->floor,c->threshold,r->anchor,r->score,deferred_drops,raw,extra);
 }
+
+/* The plain "*<hex>;" line that dump1090, readsb (raw input) and most
+ * Mode S tools accept. Bench TEST words and DF11 evidence used only to build
+ * a stacked reply are not aircraft transmissions, so they get no line. */
+size_t avr_line(char *line, size_t capacity, const Result *r) {
+    if (capacity < 32 || r->evidence_index || (r->length != 7 && r->length != 14)) return 0;
+    if (r->length == 14 && (r->word[0]>>3) == 2) return 0;
+    line[0] = '*';
+    hex(r->word,r->length,line+1);
+    size_t n = 1+2*r->length;
+    line[n++] = ';';
+    line[n++] = '\n';
+    line[n] = 0;
+    return n;
+}

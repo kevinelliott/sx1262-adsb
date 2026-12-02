@@ -13,11 +13,12 @@ if [ ! -f "$libs/lib/Adafruit-GFX-Library/Adafruit_GFX.h" ]; then
     git -C "$libs" checkout 48bef560d2590dbd1420e51ef6a7f588b80777a3
 fi
 cp "$root"/techo/*.c "$root"/techo/*.cpp "$root"/techo/*.h "$root"/techo/*.ino "$sketch/"
-for name in radio.c radio.h radio_bus.h sampler.c decoder.c receiver.h selftest.h observation.c history.c history.h tuning.c tuning.h cpr.c cpr.h sleep.c sleep.h; do
+for name in radio.c radio.h radio_bus.h sampler.c decoder.c receiver.h selftest.h observation.c history.c history.h tuning.c tuning.h trigger.c trigger.h cpr.c cpr.h sleep.c sleep.h; do
     cp "$root/main/$name" "$sketch/"
 done
 cp -R "$root/main/demod" "$root/main/vendor" "$sketch/"
 (cd "$sketch" && cmake -P "$root/models/assets.cmake")
+version=${FIRMWARE_VERSION:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}
 arduino-cli compile --fqbn adafruit:nrf52:pca10056 --libraries "$libs/lib" \
-    --build-path "$out/obj" --build-property "compiler.c.extra_flags=-DMAX_PENDING=12 -I\"$sketch\"" "$sketch"
+    --build-path "$out/obj" --build-property "compiler.c.extra_flags=-DMAX_PENDING=12 -DDECODER_PROFILE -DDECODER_LEAN -DDECODER_BENCH_DEFAULT=0 -DFIRMWARE_VERSION=\"$version\" -I\"$sketch\"" "$sketch"
 python3 "$root/techo/uf2.py" "$out/obj/techo.ino.hex" "$out/techo-adsb.uf2"

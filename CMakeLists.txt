@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.16)
 set(IDF_TARGET esp32s3)
 set(COMPONENTS main)
+# idf.py -DBOARD=t3s3 (default) or -DBOARD=heltec_v3. Use a separate build
+# directory per board (-B build-heltec_v3) because sdkconfig differs.
+set(BOARD "t3s3" CACHE STRING "Target board: t3s3 or heltec_v3")
+if(BOARD STREQUAL "heltec_v3")
+    set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.defaults.heltec_v3")
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
+    add_compile_definitions(BOARD_HELTEC_V3=1)
+elseif(NOT BOARD STREQUAL "t3s3")
+    message(FATAL_ERROR "Unknown BOARD '${BOARD}'")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(lilygo_adsb)

@@ -132,14 +132,20 @@ int radio_state(uint8_t *state) {
     return read_reg(STATUS,state,1);
 }
 
+/* Read the state once more after the deadline: this task can be held off
+ * the CPU for longer than the timeout (on the T-Echo a journal flash erase
+ * stalls the core for tens of ms), and then the deadline has passed before
+ * the radio was ever asked again. */
 static int wait_state(uint8_t wanted, unsigned timeout_us) {
     uint32_t start=radio_clock_us();
-    do {
+    bool late=false;
+    for (;;) {
+        late=(uint32_t)(radio_clock_us()-start)>=timeout_us;
         uint8_t state;
         TRY(radio_state(&state));
         if (state == wanted) return 0;
-    } while ((uint32_t)(radio_clock_us()-start)<timeout_us);
-    return RADIO_TIMEOUT;
+        if (late) return RADIO_TIMEOUT;
+    }
 }
 
 static int threshold(uint8_t level) {

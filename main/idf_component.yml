@@ -1,0 +1,3 @@
+dependencies:
+  # mDNS left ESP-IDF core in 5.0; the component manager fetches it at build time.
+  espressif/mdns: "^1.2.5"

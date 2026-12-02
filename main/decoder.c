@@ -7,6 +7,28 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+
+/* Where decode time goes, by stage. Built only with -DDECODER_PROFILE (the
+ * T-Echo build), which supplies radio_clock_us(). */
+enum { P_PREAMBLE, P_BEST, P_OTHERS, P_HINT, P_FAMILY, P_TEST, P_IDLE, P_STAGES };
+#ifdef DECODER_PROFILE
+#include "radio_bus.h"
+static uint64_t prof_us[P_STAGES]; static uint32_t prof_calls[P_STAGES], prof_positions, prof_captures;
+#define PROF_START() uint32_t prof_t=radio_clock_us()
+#define PROF_MARK(stage) do { uint32_t now_=radio_clock_us(); prof_us[stage]+=now_-prof_t; prof_calls[stage]++; prof_t=now_; } while (0)
+void decoder_profile(char *out, size_t capacity) {
+    static const char *names[P_STAGES]={"preamble","best","others","hint","family","test","idle"};
+    size_t used=snprintf(out,capacity,"SXPROF captures=%lu positions=%lu",(unsigned long)prof_captures,(unsigned long)prof_positions);
+    for (int i=0;i<P_STAGES && used<capacity;i++)
+        used+=snprintf(out+used,capacity-used," %s_ms=%lu/%lu",names[i],(unsigned long)(prof_us[i]/1000u),(unsigned long)prof_calls[i]);
+    if (used<capacity) snprintf(out+used,capacity-used,"\n");
+}
+#else
+#define PROF_START() do {} while (0)
+#define PROF_MARK(stage) do {} while (0)
+void decoder_profile(char *out, size_t capacity) { if (capacity) out[0]=0; }
+#endif
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
@@ -137,11 +159,74 @@ static bool accept(Result *r, int rank, const char *method, int df) {
     return true;
 }
 
+/* Tries and hits per model, whole-reply fit and deferred stage, for the
+ * "perf" command: which searches actually pay for their time in the field. */
+enum { HIT_WHOLE = 5, HIT_FAMILY = 6, HIT_HINT = 7, HIT_IDLE = 8, HIT_SLOTS = HIT_IDLE+7 };
+/* 64-bit time: a 32-bit microsecond total wraps after 72 minutes. */
+static uint32_t hit_tries[HIT_SLOTS], hit_found[HIT_SLOTS];
+static uint64_t hit_us[HIT_SLOTS];
+#ifdef DECODER_PROFILE
+#define HIT_START() uint32_t hit_t0 = radio_clock_us()
+#define HIT_TIME(slot) (hit_us[slot] += radio_clock_us()-hit_t0)
+#else
+#define HIT_START() do {} while (0)
+#define HIT_TIME(slot) do {} while (0)
+#endif
+static void count_hit(int slot, bool found) { hit_tries[slot]++; hit_found[slot] += found; }
+
+/* DECODER_LEAN (the T-Echo build) keeps only the searches that found frames
+ * in the field. Over 47 minutes the measured RF and register-update models
+ * and the history, residual and repeat passes found nothing in 2,000+ tries
+ * each, while costing most of the decode time on a 64 MHz core. */
+#ifdef DECODER_LEAN
+enum { LEAN = 1 };
+#else
+enum { LEAN = 0 };
+#endif
+
+void decoder_hits(char *out, size_t capacity) {
+    static const char *names[HIT_SLOTS] = {"rf","reg","1090","fast","short","whole","family","hint",
+        "d_whole","d_1090","d_rf","d_header","d_residual","d_repeat","d_done"};
+    size_t used = snprintf(out,capacity,"SXHITS");
+    for (int i = 0; i < HIT_SLOTS && used < capacity; i++)
+        if (hit_tries[i]) used += snprintf(out+used,capacity-used," %s=%lu/%lu/%lums",names[i],
+                                           (unsigned long)hit_found[i],(unsigned long)hit_tries[i],
+                                           (unsigned long)(hit_us[i]/1000u));
+    if (used < capacity) snprintf(out+used,capacity-used,"\n");
+}
+
+/* Which hypothesis decoded each 1090 MHz frame, for "perf": a timing among
+ * the 24 ranked ones (1-4, 5-8, 9-16, 17-24), the eight list alternatives,
+ * or the ranked path search on timing 1..6. Field counts decide how deep
+ * the search needs to go on the T-Echo. */
+enum { RANK_SLOTS = 11 };
+static uint32_t rank_found[RANK_SLOTS];
+
+static int rank_slot(int rank) {
+    if (rank >= 1000) { int t = rank/1000; return t > 6 ? 10 : 4+t; }
+    if (rank > 24) return 4;
+    return rank <= 4 ? 0 : rank <= 8 ? 1 : rank <= 16 ? 2 : 3;
+}
+
+void decoder_ranks(char *out, size_t capacity) {
+    static const char *names[RANK_SLOTS] = {"p1-4","p5-8","p9-16","p17-24","alt",
+        "t1","t2","t3","t4","t5","t6+"};
+    size_t used = snprintf(out,capacity,"SXRANK 1090");
+    for (int i = 0; i < RANK_SLOTS && used < capacity; i++)
+        used += snprintf(out+used,capacity-used," %s=%lu",names[i],(unsigned long)rank_found[i]);
+    if (used < capacity) snprintf(out+used,capacity-used,"\n");
+}
+
 static bool try_model(Result *r, int which) {
     Response m = models[which];
+    HIT_START();
     int rank = sx_decode_latch(r->capture.raw,SAMPLES,r->anchor,m.table,m.size,
                                work,sizeof(*work),r->word);
-    return accept(r,rank,m.name,17);
+    bool ok = accept(r,rank,m.name,17);
+    HIT_TIME(which);
+    count_hit(which,ok);
+    if (ok && which == BAND1090) rank_found[rank_slot(rank)]++;
+    return ok;
 }
 
 bool decoder_self_test(void) {
@@ -149,11 +234,47 @@ bool decoder_self_test(void) {
     candidate_t candidates[12];
     memcpy(r.capture.raw,garden_raw,SAMPLES);
     int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
-    for (int i = 0; i < n; i++) {
+    bool passed = false;
+    for (int i = 0; i < n && !passed; i++) {
         r.anchor = candidates[i].sample;
-        if (try_model(&r,RF) && !memcmp(r.word,garden_word,sizeof(garden_word))) return true;
+        passed = try_model(&r,RF) && !memcmp(r.word,garden_word,sizeof(garden_word));
     }
-    return false;
+    memset(hit_tries,0,sizeof(hit_tries)); memset(hit_found,0,sizeof(hit_found)); memset(hit_us,0,sizeof(hit_us));
+    return passed;
+}
+
+/* Fixed-work timing for A/B comparisons that do not depend on traffic.
+ * Decode the built-in garden reply once cleanly, then with its payload
+ * damaged so every timing and the whole list search run and fail, as for
+ * an undecodable burst. Run from the decoder's own task: it uses `work`. */
+void decoder_timing(unsigned reps, uint32_t (*clock_us)(void), uint32_t *good_us, uint32_t *bad_us) {
+    candidate_t candidates[12];
+    int n = sx_preambles_model(garden_raw,SAMPLES,shape_data,ASSET_SIZE(shape),candidates,12,4,3500);
+    Result r = {0};
+    uint32_t tries[HIT_SLOTS], found[HIT_SLOTS]; uint64_t spent[HIT_SLOTS];  /* Keep field counts clean. */
+    memcpy(tries,hit_tries,sizeof(tries)); memcpy(found,hit_found,sizeof(found)); memcpy(spent,hit_us,sizeof(spent));
+    *good_us = *bad_us = 0;
+    for (unsigned rep = 0; rep < reps; rep++) {
+        memcpy(r.capture.raw,garden_raw,SAMPLES);
+        uint32_t t = clock_us();
+        for (int i = 0; i < n; i++) {
+            r.anchor = candidates[i].sample;
+            if (try_model(&r,RF)) break;
+        }
+        *good_us += clock_us()-t;
+        /* Swap a run of payload samples well inside the reply. */
+        for (int k = 0; k < 24; k += 2) {
+            int a = candidates[0].sample+80+k;
+            if (a+1 < SAMPLES) { uint8_t v = r.capture.raw[a]; r.capture.raw[a] = r.capture.raw[a+1]; r.capture.raw[a+1] = v; }
+        }
+        t = clock_us();
+        for (int i = 0; i < n; i++) {
+            r.anchor = candidates[i].sample;
+            if (try_model(&r,RF)) break;
+        }
+        *bad_us += clock_us()-t;
+    }
+    memcpy(hit_tries,tries,sizeof(tries)); memcpy(hit_found,found,sizeof(found)); memcpy(hit_us,spent,sizeof(spent));
 }
 
 static void position(Result *r, candidate_t p) {
@@ -418,7 +539,17 @@ static void check_short(int64_t now) {
     confirm_family();
 }
 
+static bool try_family_search(Result *r, candidate_t *positions, int n, bool hint);
 static bool try_family(Result *r, candidate_t *positions, int n, bool hint) {
+    HIT_START();
+    unsigned before = family_slot;
+    bool ok = try_family_search(r,positions,n,hint);
+    HIT_TIME(HIT_FAMILY);
+    count_hit(HIT_FAMILY,family_slot != before);
+    return ok;
+}
+
+static bool try_family_search(Result *r, candidate_t *positions, int n, bool hint) {
     Result found = {0};
     Response a = models[BAND1090], b = models[RF];
     for (int i = 0; i < n; i++) {
@@ -438,9 +569,11 @@ static bool try_family(Result *r, candidate_t *positions, int n, bool hint) {
     return false;
 }
 
-static void defer(Result *r) {
+/* How far the reply body rises above the quieter side of it, in 1/128 dB
+ * per sample summed over 128 samples. -1 when the reply runs off the edge. */
+static int burst_rise(const Result *r) {
     int at = r->anchor;
-    if (at < 12 || at+173 > SAMPLES) return;
+    if (at < 12 || at+173 > SAMPLES) return -1;
     const uint8_t *raw = r->capture.raw;
     int before = 0, after = 0, body = 0;
     for (int i = 0; i < 8; i++) {
@@ -448,8 +581,48 @@ static void defer(Result *r) {
         after += raw[at+165+i];
     }
     for (int i = 16; i < 144; i++) body += raw[at+i];
-    int rise = 16*(before<after ? before : after)-body;
-    if (rise < 6*128) return;
+    return 16*(before<after ? before : after)-body;
+}
+
+/* tried_whole: the fresh pass already ran the whole-reply fit here. */
+/* Weakest rise worth a whole-reply fit. In the T-Echo field recording
+ * techo-20261202a, bursts rising 14..16 took a quarter of the fits and
+ * decoded none, so lean starts at 16. */
+static volatile int whole_rise = (LEAN ? 16 : 14)*128;
+/* Weakest rise for the lean fresh-pass 1090 fit. In techo-20261202a the
+ * 1090 fit found nothing in 4,400 bursts rising under 19 (70% of its tries), and the 11 frames it found rising
+ * 19..21 the whole-reply fit finds as well, so lean starts at 22: the same
+ * 619 frames there with 23% less decode time than 17. Both cut-offs are
+ * console settings ("rise") so the field can compare them without a reflash. */
+static volatile int fit_rise = 22*128;
+/* Weakest rise lean defers for an idle-time 1090 retry. Replaying
+ * techo-20261202a with the fit from 22, deferring from 17 found 42 frames in
+ * 1,342 retries and from 26 found 30 in 282: bursts rising 17..21 get their
+ * only 1090 fit there. Also a console setting, for a field A/B. */
+static volatile int defer_rise = 17*128;
+/* Weakest deferred burst lean also tries with heard addresses (try_history)
+ * after its 1090 retry. Replaying techo-20261202a with the queue drained
+ * after each capture, from 26 it found 18 more frames in 249 tries (about
+ * 2.5 ms each on the host), from 20 31 in 752, from 17 33 in 1,295. Whether
+ * the T-Echo has that idle time depends on traffic, so it is a console
+ * setting too; 64 turns it off. */
+static volatile int history_rise = 26*128;
+#define WHOLE_RISE whole_rise
+#define FIT_RISE fit_rise
+
+void decoder_set_rises(int fit, int whole, int deferred, int history) {
+    if (fit >= 0) fit_rise = fit*128;
+    if (whole >= 0) whole_rise = whole*128;
+    if (deferred >= 0) defer_rise = deferred*128;
+    if (history >= 0) history_rise = history*128;
+}
+void decoder_rises(int *fit, int *whole, int *deferred, int *history) {
+    *fit = fit_rise/128; *whole = whole_rise/128; *deferred = defer_rise/128; *history = history_rise/128;
+}
+
+static void defer(Result *r, bool tried_whole) {
+    int rise = burst_rise(r);
+    if (rise < (LEAN ? defer_rise : 6*128)) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
         count--;
@@ -458,7 +631,8 @@ static void defer(Result *r) {
     Pending *p = &pending[(head+count++)%MAX_PENDING];
     p->r = *r;
     p->strong = rise >= 14*128;
-    p->stage = p->strong ? FIT_WHOLE : rise >= 12*128 ? FIT_HEADER : FIT_REPEAT;
+    p->stage = p->strong ? (tried_whole || rise < WHOLE_RISE ? FIT_1090 : FIT_WHOLE) :
+               rise >= 12*128 ? FIT_HEADER : FIT_REPEAT;
 }
 
 unsigned decoder_evictions(void) {
@@ -467,7 +641,15 @@ unsigned decoder_evictions(void) {
 
 #include "demod/whole_reply.c"
 
+static bool idle_step(int64_t now_ms);
 bool decoder_idle(int64_t now_ms) {
+    PROF_START();
+    bool worked = idle_step(now_ms);
+    if (worked) PROF_MARK(P_IDLE);
+    return worked;
+}
+
+static bool idle_step(int64_t now_ms) {
     check_short(now_ms);
     if (!count) return false;
     Pending *p = &pending[head];
@@ -477,6 +659,9 @@ bool decoder_idle(int64_t now_ms) {
     bool ok = false;
     enum FitStage stage = p->stage;
     if (stage != FIT_DONE) p->stage++;
+    if (LEAN && stage == FIT_1090) p->stage = burst_rise(r) >= history_rise ? FIT_HEADER : FIT_DONE;
+    if (LEAN && stage == FIT_HEADER) p->stage = FIT_DONE;
+    HIT_START();
     switch (stage) {
     case FIT_WHOLE:
         /* Retry a strong burst while it is still near the head of the queue.
@@ -497,7 +682,7 @@ bool decoder_idle(int64_t now_ms) {
         break;
     case FIT_HEADER:
         ok = try_history(r);
-        if (!p->strong) p->stage = FIT_REPEAT;
+        if (!LEAN && !p->strong) p->stage = FIT_REPEAT;
         break;
     case FIT_RESIDUAL:
         r->support_count = 0;
@@ -520,6 +705,8 @@ bool decoder_idle(int64_t now_ms) {
     case FIT_DONE:
         break;
     }
+    HIT_TIME(HIT_IDLE+stage);
+    count_hit(HIT_IDLE+stage,ok);
     if (ok) {
         for (int i = 0; i < 16; i++)
             if (family[i].capture.block == r->capture.block) family[i].length = 0;
@@ -531,6 +718,16 @@ bool decoder_idle(int64_t now_ms) {
     }
     return true;
 }
+
+/* Bench test words (DF2) come only from a test transmitter on the bench.
+ * Looking for them costs about a quarter of decode time on the T-Echo, so
+ * that build starts with them off ("bench on" turns them back on). */
+#ifndef DECODER_BENCH_DEFAULT
+#define DECODER_BENCH_DEFAULT 1
+#endif
+static bool bench_words = DECODER_BENCH_DEFAULT;
+void decoder_set_bench(bool on) { bench_words = on; }
+bool decoder_bench(void) { return bench_words; }
 
 void decoder_capture(const Capture *c) {
     static uint32_t previous_hz;
@@ -552,44 +749,80 @@ void decoder_capture(const Capture *c) {
     }
     Result r = {.capture=*c};
     candidate_t positions[12], best = {0}, fixture[3];
+    PROF_START();
     int n = sx_preambles_model(c->raw,SAMPLES,shape_data,ASSET_SIZE(shape),positions,12,4,3500);
+#ifdef DECODER_PROFILE
+    prof_captures++; prof_positions+=n;
+#endif
+    PROF_MARK(P_PREAMBLE);
     bool hint = c->last_ms >= hint_ms && c->last_ms-hint_ms <= 60000;
     collect_short(c);
     /* On the strongest preamble, try the responses measured at 1090 MHz
      * first. A good match here saves several full-frame trellis searches. */
     for (int i = 0; i < n; i++)
         if (positions[i].score > best.score) best = positions[i];
+    /* A strong burst that the two 1090 MHz responses miss is most often a
+     * timing error that the whole-reply fit fixes. Do that fit now: on a busy
+     * T-Echo the queue rarely empties, so a deferred fit seldom gets its turn. */
+    bool tried_whole = false;
     if (n) {
         position(&r,best);
-        if (try_model(&r,BAND1090) || try_model(&r,FAST1090) ||
-            try_model(&r,RF) || try_model(&r,REG)) goto independent;
+        /* T-Echo field counts: 1090 MHz costs 4 decoder-seconds per frame
+         * and whole-reply 6.5. Tried after those two, fast RSSI found 0 of
+         * 2,789 in an hour (and the DF11 family search 1 of 2,789), using 30%
+         * of decode time, so lean skips both. */
+        int rise = burst_rise(&r);
+        bool found = (!LEAN || rise >= FIT_RISE) && try_model(&r,BAND1090);
+        found = found || (!LEAN && try_model(&r,FAST1090));
+        if (!found && rise >= WHOLE_RISE) {
+            tried_whole = true;
+            HIT_START();
+            found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
+            HIT_TIME(HIT_WHOLE);
+            count_hit(HIT_WHOLE,found);
+        }
+        found = found || (!LEAN && (try_model(&r,RF) || try_model(&r,REG)));
+        PROF_MARK(P_BEST);
+        if (found) goto independent;
     }
     for (int i = 0; i < n; i++) {
         if (positions[i].sample == best.sample) continue;
         position(&r,positions[i]);
-        if (try_model(&r,RF) || try_model(&r,REG) || try_model(&r,BAND1090))
+        if ((!LEAN && (try_model(&r,RF) || try_model(&r,REG))) || try_model(&r,BAND1090)) {
+            PROF_MARK(P_OTHERS);
             goto independent;
+        }
     }
+    PROF_MARK(P_OTHERS);
     if (hint) {
         Response m = models[REG];
+        HIT_START();
         for (int i = 0; i < n; i++) {
             position(&r,positions[i]);
             int rank = sx_decode_tracked(c->raw,SAMPLES,r.anchor,m.table,m.size,work,
                                          sizeof(*work),r.word,address_hint,7);
-            if (accept(&r,rank,"DF11-assisted",17)) goto done;
+            if (accept(&r,rank,"DF11-assisted",17)) {
+                HIT_TIME(HIT_HINT); count_hit(HIT_HINT,true);
+                PROF_MARK(P_HINT); goto done;
+            }
         }
+        HIT_TIME(HIT_HINT); count_hit(HIT_HINT,false);
+        PROF_MARK(P_HINT);
     }
-    if (n && try_family(&r,positions,n,hint)) return;
-    int nf = sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500);
+    bool family_hit = !LEAN && n && try_family(&r,positions,n,hint);
+    PROF_MARK(P_FAMILY);
+    if (family_hit) return;
+    int nf = bench_words ? sx_preambles_model(c->raw,SAMPLES,test_shape,sizeof(test_shape),fixture,3,4,3500) : 0;
     Response m = models[BAND1090];
     for (int i = 0; i < nf; i++) {
         position(&r,fixture[i]);
         int rank = sx_decode_test(c->raw,SAMPLES,r.anchor,m.table,m.size,work,sizeof(*work),r.word);
-        if (accept(&r,rank,"TEST",2)) goto done;
+        if (accept(&r,rank,"TEST",2)) { PROF_MARK(P_TEST); goto done; }
     }
+    PROF_MARK(P_TEST);
     position(&r,best);
     r.length = 0;
-    if (n) defer(&r);
+    if (n) defer(&r,tried_whole);
     goto done;
 independent:
     remember(&r);

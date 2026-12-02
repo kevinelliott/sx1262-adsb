@@ -1,4 +1,13 @@
-# ADS-B on the LilyGO T3-S3 and T-Echo
+# ADS-B on the LilyGO T3-S3, T-Echo and Heltec V3
+
+> **This fork adds** live output and a third board, for feeding a local readsb (for example on Airwaves OS):
+> - **Live raw frames.** Every decoded aircraft word is printed as a standard `*8d...;` line over USB on all boards. The T-Echo used to keep decodes only on its screen and in its journal.
+> - **Bluetooth LE on the T-Echo.** It advertises as `ADSB-TEcho-XXXX` and sends the same lines over the Nordic UART Service. `status`, `tune` and `trigger` also work over Bluetooth.
+> - **WiFi on ESP32-S3 boards.** Run `wifi ssid <name>`, `wifi pass <password>`, `wifi on` over USB. The board serves raw frames on TCP port 30002 (`readsb --net-connector=<board-ip>,30002,raw_in`). `wifi push <ip>:30001` sends them to a readsb raw input instead.
+> - **Heltec WiFi LoRa 32 V3 / V3.1** (`idf.py -B build-heltec_v3 -DBOARD=heltec_v3 build`).
+> - **Trigger control.** `trigger <n>` sets the trigger level in half-dB steps above the noise floor (default 5, which is 2.5 dB, as upstream). `status` shows `trigger_half_db`. `trigger auto` is an experiment that raises the level while the decoder queue overflows. On a T-Echo it sat at 7 dB and decoded nothing in 10 minutes, against 16 frames from 9 aircraft at 2.5 dB, so it is off by default.
+> - **Bridge.** [`host/bridge/adsb_bridge.py`](host/bridge/adsb_bridge.py) turns USB serial or Bluetooth into a raw TCP feed for readsb.
+> - The ESP32-S3 app partition grew to 1.875 MiB for WiFi. The journal moved to `0x1f0000`. Run `install.py --new-layout` once on a board that has the upstream layout.
 
 Tired of waiting for LoRa messages? You are in the right place: this firmware turns the **LilyGO T3-S3** with an OLED and the **original LilyGO T-Echo** with an e-paper display into pocket aircraft receivers. Both use an unmodified SX1262 radio (no hardware modifications needed). Connect an antenna to the LoRa antenna connector (even the stock antenna works) and power the board by USB or battery. It listens on 1090 MHz for the ADS-B messages in which aircraft broadcast their identity, position and movement. The display shows the flight's callsign or the aircraft's six-character address in large type. As reports arrive, the board fills in altitude, speed, direction and coordinates. The sampler, decoder and flight display logic are written in C. You can retrieve the recordings over USB after an outing. Note: **the technical details used in order to turn the SX1262 into an ADSB receiver are quite interesting, check them later**.
 

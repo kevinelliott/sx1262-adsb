@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <Adafruit_TinyUSB.h>
+#include <nrf_soc.h>
+#include <nrf_sdm.h>
 #include "board.h"
 extern "C" {
 #include "radio_bus.h"
@@ -71,12 +73,19 @@ void board_sleep(void) {
     /* System OFF wakes through reset. Our user button is also the factory
      * bootloader's DFU button. Its one-shot SKIP cookie tells it to run the
      * receiver even if the user is still pressing that button on wake. */
-    NRF_POWER->GPREGRET=0x6d;
+    /* POWER is a restricted peripheral once Bluetooth has enabled the
+     * SoftDevice, so write the cookie through its API in that case. */
+    uint8_t sd_on=0;
+    sd_softdevice_is_enabled(&sd_on);
+    if (sd_on) { sd_power_gpregret_clr(0,0xff); sd_power_gpregret_set(0,0x6d); }
+    else NRF_POWER->GPREGRET=0x6d;
     systemOff(BUTTON,LOW);            /* Also arms the side button's pull-up and SENSE. */
     for (;;) __WFE();                 /* SYSTEMOFF can return under a hardware debugger. */
 }
-int board_getchar(void) { return Serial.available() ? Serial.read() : -1; }
-void board_print(const char *text) { if (Serial) Serial.print(text); }
+int board_getchar(void) { return Serial.available() ? Serial.read() : ble_getchar(); }
+/* Flush here: the Arduino loop task, whose yield() used to flush USB serial,
+ * is deleted after setup to give its stack back. */
+void board_print(const char *text) { if (Serial) { Serial.print(text); Serial.flush(); } }
 
 int64_t uptime_ms(void) {
     TimeOut_t t;
@@ -85,6 +94,7 @@ int64_t uptime_ms(void) {
     return ticks*1000/configTICK_RATE_HZ;
 }
 int board_free_heap(void) { return dbgHeapFree(); }
+uint64_t board_device_id(void) { return ((uint64_t)NRF_FICR->DEVICEID[1]<<32)|NRF_FICR->DEVICEID[0]; }
 uint32_t board_random(void) {
     uint32_t value=0;
     NRF_RNG->TASKS_START=1;
@@ -105,7 +115,13 @@ int radio_bus_init(void) {
 int radio_exchange(const uint8_t *tx,uint8_t *rx,size_t n) {
     delayMicroseconds(2);
     uint32_t start=micros();
-    while (digitalRead(RF_BUSY)) if ((uint32_t)(micros()-start)>=100000) return RADIO_TIMEOUT;
+    /* Sample the clock before BUSY, so a stall of this task (flash erase,
+     * higher-priority work) cannot turn a ready radio into a timeout. */
+    for (;;) {
+        bool late=(uint32_t)(micros()-start)>=100000;
+        if (!digitalRead(RF_BUSY)) break;
+        if (late) return RADIO_TIMEOUT;
+    }
     rf.beginTransaction(SPISettings(8000000,MSBFIRST,SPI_MODE0));
     digitalWrite(RF_CS,LOW); rf.transfer(tx,rx,n); digitalWrite(RF_CS,HIGH);
     rf.endTransaction();
