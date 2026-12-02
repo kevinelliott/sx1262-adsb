@@ -588,15 +588,26 @@ static int burst_rise(const Result *r) {
 /* Weakest rise worth a whole-reply fit. In the T-Echo field recording
  * techo-20261202a, bursts rising 14..16 took a quarter of the fits and
  * decoded none, so lean starts at 16. */
-#define WHOLE_RISE ((LEAN ? 16 : 14)*128)
-/* Weakest rise lean decodes at all. In techo-20261202a the 1090 fit found
- * its weakest frame at a rise of 19 and nothing in 4,400 bursts below it,
- * which were 70% of its tries. Below FIT_RISE lean neither fits nor defers. */
-#define FIT_RISE (17*128)
+static volatile int whole_rise = (LEAN ? 16 : 14)*128;
+/* Weakest rise for the lean fresh-pass 1090 fit. In techo-20261202a the
+ * 1090 fit found nothing in 4,400 bursts rising under 19 (70% of its tries), and the 11 frames it found rising
+ * 19..21 the whole-reply fit finds as well, so lean starts at 22: the same
+ * 619 frames there with 23% less decode time than 17. Both cut-offs are
+ * console settings ("rise") so the field can compare them without a reflash. */
+static volatile int fit_rise = 22*128;
+#define WHOLE_RISE whole_rise
+#define FIT_RISE fit_rise
+
+void decoder_set_rises(int fit, int whole) {
+    if (fit >= 0) fit_rise = fit*128;
+    if (whole >= 0) whole_rise = whole*128;
+}
+void decoder_rises(int *fit, int *whole) { *fit = fit_rise/128; *whole = whole_rise/128; }
 
 static void defer(Result *r, bool tried_whole) {
     int rise = burst_rise(r);
-    if (rise < (LEAN ? FIT_RISE : 6*128)) return;
+    /* Lean: the 1090 fit decoded nothing rising under 19 in techo-20261202a. */
+    if (rise < (LEAN ? 17 : 6)*128) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
         count--;

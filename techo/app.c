@@ -359,6 +359,19 @@ static void console(const Page *last_page) {
             else { uint32_t hz=saved; mounted=journal_format(&hz); if (mounted) trace_ok=true; journal_report(mounted); }
         }
         else if (!strcmp(line,"mem")) memory_report();
+        else if (!strncmp(line,"rise",4) && (line[4]==0 || line[4]==' ')) {
+            /* "rise" shows, "rise <fit> <whole>" sets the burst cut-offs. */
+            int fit=-1, whole=-1;
+            if (line[4]) { char *end; fit=(int)strtol(line+5,&end,10); if (*end) whole=(int)strtol(end,NULL,10); }
+            if (fit > 64 || whole > 64) board_print("SXERROR rise 0..64\n");
+            else {
+                decoder_set_rises(fit,whole);
+                decoder_rises(&fit,&whole);
+                char msg[48];
+                snprintf(msg,sizeof(msg),"SXRISE fit=%d whole=%d\n",fit,whole);
+                board_print(msg);
+            }
+        }
         else if (!strcmp(line,"bench on")) { decoder_set_bench(true); board_print("SXBENCH on\n"); }
         else if (!strcmp(line,"bench off")) { decoder_set_bench(false); board_print("SXBENCH off\n"); }
         else if (!strcmp(line,"info")) {
