@@ -736,7 +736,9 @@ void decoder_capture(const Capture *c) {
          * 2,789 in an hour (and the DF11 family search 1 of 2,789), using 30%
          * of decode time, so lean skips both. */
         bool found = try_model(&r,BAND1090) || (!LEAN && try_model(&r,FAST1090));
-        if (!found && burst_rise(&r) >= 14*128) {
+        /* In the T-Echo field recording techo-20261202a, bursts that rise
+         * 14..16 took a quarter of the whole-reply fits and decoded none. */
+        if (!found && burst_rise(&r) >= (LEAN ? 16 : 14)*128) {
             tried_whole = true;
             HIT_START();
             found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
