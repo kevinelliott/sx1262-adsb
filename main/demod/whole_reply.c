@@ -3,9 +3,12 @@
  * 1090 MHz response. Keep four by whole-reply cost for the ranked search.
  * A small amplitude adjustment recovered a recorded miss on the coax bench. */
 enum { KEEP_TIMINGS = 4, SAMPLE_RADIUS = 4 };
-/* Every whole-reply decode in the recordings came from a timing 0 to 3
- * samples before the preamble anchor, never after it. Lean (T-Echo) tries
- * -4..+1 instead of -4..+4: a third less trellis work per fit. */
+/* In 56 minutes of T-Echo field captures (data/techo-captures branch,
+ * techo-20261202a) every whole-reply decode came from a timing 0 to 2
+ * samples before the preamble anchor, none from -4, -3 or +1 in over 2,800
+ * kept fits there. Lean (T-Echo) tries -2..0 instead of -4..+4: half the
+ * trellis work of -4..+1, and the four kept fits are no longer crowded out
+ * by timings that never decode, which found 27 more frames on that corpus. */
 typedef struct { sx_trial trial; int cost; } Fit;
 
 static void keep_fit(Fit best[], int *used, sx_trial trial, int cost) {
@@ -38,7 +41,7 @@ static int fit_whole_reply(const uint8_t raw[SAMPLES], int anchor, uint8_t resul
     bool found = false;
     uint8_t word[14];
     const sx_origins *origins = grid_origins(m);
-    const int low = anchor-SAMPLE_RADIUS, high = anchor+(LEAN ? 1 : SAMPLE_RADIUS);
+    const int low = anchor-(LEAN ? 2 : SAMPLE_RADIUS), high = anchor+(LEAN ? 0 : SAMPLE_RADIUS);
     for (int grid = 0; grid < m->templates; grid++) {
         /* An exact repeat of an earlier grid, or a moved one (see grid_origins). */
         if (origins->origin[grid] != grid && origins->first[grid] == origins->first[origins->origin[grid]]) continue;
