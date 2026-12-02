@@ -589,10 +589,14 @@ static int burst_rise(const Result *r) {
  * techo-20261202a, bursts rising 14..16 took a quarter of the fits and
  * decoded none, so lean starts at 16. */
 #define WHOLE_RISE ((LEAN ? 16 : 14)*128)
+/* Weakest rise lean decodes at all. In techo-20261202a the 1090 fit found
+ * its weakest frame at a rise of 19 and nothing in 4,400 bursts below it,
+ * which were 70% of its tries. Below FIT_RISE lean neither fits nor defers. */
+#define FIT_RISE (17*128)
 
 static void defer(Result *r, bool tried_whole) {
     int rise = burst_rise(r);
-    if (rise < (LEAN ? 14 : 6)*128) return;
+    if (rise < (LEAN ? FIT_RISE : 6*128)) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
         count--;
@@ -740,8 +744,10 @@ void decoder_capture(const Capture *c) {
          * and whole-reply 6.5. Tried after those two, fast RSSI found 0 of
          * 2,789 in an hour (and the DF11 family search 1 of 2,789), using 30%
          * of decode time, so lean skips both. */
-        bool found = try_model(&r,BAND1090) || (!LEAN && try_model(&r,FAST1090));
-        if (!found && burst_rise(&r) >= WHOLE_RISE) {
+        int rise = burst_rise(&r);
+        bool found = (!LEAN || rise >= FIT_RISE) && try_model(&r,BAND1090);
+        found = found || (!LEAN && try_model(&r,FAST1090));
+        if (!found && rise >= WHOLE_RISE) {
             tried_whole = true;
             HIT_START();
             found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
