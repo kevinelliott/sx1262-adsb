@@ -585,6 +585,11 @@ static int burst_rise(const Result *r) {
 }
 
 /* tried_whole: the fresh pass already ran the whole-reply fit here. */
+/* Weakest rise worth a whole-reply fit. In the T-Echo field recording
+ * techo-20261202a, bursts rising 14..16 took a quarter of the fits and
+ * decoded none, so lean starts at 16. */
+#define WHOLE_RISE ((LEAN ? 16 : 14)*128)
+
 static void defer(Result *r, bool tried_whole) {
     int rise = burst_rise(r);
     if (rise < (LEAN ? 14 : 6)*128) return;
@@ -596,7 +601,7 @@ static void defer(Result *r, bool tried_whole) {
     Pending *p = &pending[(head+count++)%MAX_PENDING];
     p->r = *r;
     p->strong = rise >= 14*128;
-    p->stage = p->strong ? (tried_whole ? FIT_1090 : FIT_WHOLE) :
+    p->stage = p->strong ? (tried_whole || rise < WHOLE_RISE ? FIT_1090 : FIT_WHOLE) :
                rise >= 12*128 ? FIT_HEADER : FIT_REPEAT;
 }
 
@@ -736,9 +741,7 @@ void decoder_capture(const Capture *c) {
          * 2,789 in an hour (and the DF11 family search 1 of 2,789), using 30%
          * of decode time, so lean skips both. */
         bool found = try_model(&r,BAND1090) || (!LEAN && try_model(&r,FAST1090));
-        /* In the T-Echo field recording techo-20261202a, bursts that rise
-         * 14..16 took a quarter of the whole-reply fits and decoded none. */
-        if (!found && burst_rise(&r) >= (LEAN ? 16 : 14)*128) {
+        if (!found && burst_rise(&r) >= WHOLE_RISE) {
             tried_whole = true;
             HIT_START();
             found = accept(&r,fit_whole_reply(c->raw,r.anchor,r.word),"whole-reply timing",17);
