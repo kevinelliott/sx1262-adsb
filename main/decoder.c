@@ -593,10 +593,16 @@ static int burst_rise(const Result *r) {
  * its weakest frame at a rise of 19 and nothing in 4,400 bursts below it,
  * which were 70% of its tries. Below FIT_RISE lean neither fits nor defers. */
 #define FIT_RISE (17*128)
+/* Weakest rise lean defers for an idle-time retry. The pending queue holds
+ * twelve bursts and drops the oldest when full. Replaying techo-20261202a,
+ * deferring from 17 filled it with weak bursts that evicted the strong ones
+ * before their turn: 8 frames from 644 retries. From 26 the retries found
+ * 18 frames from 228, and decoding took 14% less time overall. */
+#define DEFER_RISE (26*128)
 
 static void defer(Result *r, bool tried_whole) {
     int rise = burst_rise(r);
-    if (rise < (LEAN ? FIT_RISE : 6*128)) return;
+    if (rise < (LEAN ? DEFER_RISE : 6*128)) return;
     if (count == MAX_PENDING) {
         head = (head+1)%MAX_PENDING;
         count--;
