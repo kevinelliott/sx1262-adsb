@@ -98,6 +98,10 @@ static int ranked_timing(sx_rank_workspace *w,uint8_t *frame){
     return 0;
 }
 
+#ifdef DECODER_LEAN
+static int ranked_inline(void *ctx,uint8_t *frame){return ranked_timing(ctx,frame);}
+#endif
+
 /* 1..32 retains the ordinary meaning on distinct timing hypotheses.
  * Larger values are 1000 * one-based timing rank + one-based path rank. */
 static int ranked_header(const uint8_t *raw,size_t n,int anchor,const void *model,size_t len,
@@ -105,8 +109,15 @@ static int ranked_header(const uint8_t *raw,size_t n,int anchor,const void *mode
     if(size<sizeof(sx_rank_workspace) || ((uintptr_t)workspace&3u))return -1;
     sx_rank_workspace *w=workspace;
     for(int i=0;i<SX_TOP;i++)w->list.base.chosen[i].gain=0;
+#ifdef DECODER_LEAN
+    rank_inline=ranked_inline;rank_inline_ctx=w;rank_inline_timings=SX_RANK_TIMINGS;
+#endif
     int prior=decode_window_header(raw,n,anchor,model,len,&w->list,sizeof(w->list),frame,&w->list,112,1,header,df,status_layout,residual_pair);
+    rank_inline=NULL;
     if(prior)return prior;
+#ifdef DECODER_LEAN
+    return 0;  /* The path search already ran on each timing above. */
+#endif
     for(int t=0;t<SX_RANK_TIMINGS && w->list.base.chosen[t].gain>0;t++){
         w->list.count=0;
         decode_one(raw,model,&w->list.base,&w->list.base.chosen[t],frame,&w->list,112);

@@ -458,6 +458,14 @@ static int shifted_repeat(const sx_model *m, const sx_origins *o, int grid, int 
     return moved >= low && moved <= high && moved >= 0 && (size_t)(moved+m->fetches) <= n;
 }
 
+/* The ranked path search needs each timing's full trellis (decisions and
+ * margins). Lean decoding runs it straight after that timing's list decode
+ * instead of decoding the timing a second time later; ranked_header sets
+ * this for the duration of one call. */
+static int (*rank_inline)(void *ctx, uint8_t *frame);
+static void *rank_inline_ctx;
+static int rank_inline_timings;
+
 static int tried_timing(const sx_model *m, const sx_trial *trials, int index) {
     const sx_trial *q = &trials[index];
     const int16_t *ticks = m->ticks+q->model*m->fetches;
@@ -562,6 +570,10 @@ static int decode_window_header(const uint8_t *raw,size_t n,int anchor,const voi
         /* Preserve the timing rank, all alternatives and the final unchecked output. */
         if(!distinct && i+1<count && tried_timing(m,w->chosen,i)) continue;
         if(decode_one(raw,m,w,q,frame,alternatives,bits))return i+1;
+        if(rank_inline && i<rank_inline_timings){
+            int rank=rank_inline(rank_inline_ctx,frame);
+            if(rank)return 1000*(i+1)+rank;
+        }
     }
     if(alternatives)for(int i=0;i<alternatives->count;i++){
         if(check_selected_format(alternatives->selected[i].frame,112,df)){
