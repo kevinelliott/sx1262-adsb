@@ -3,6 +3,11 @@
  * Included by sequence.c so host replay and MicroPython share all metrics. */
 #define SX_RANK_LIMIT 128
 #define SX_RANK_TIMINGS 6
+/* Lean runs the path search inline on the first eight timings. On the T-Echo
+ * recording techo-20261202a (fresh pass only) 6 found 625 frames, 8 found 628
+ * in 3% less time (frames found sooner skip the whole-reply fit), 12 found
+ * 630 in 14% more. */
+#define SX_RANK_INLINE 8
 typedef struct {
     uint32_t flips[4];
     int cost, parent_cost;
@@ -156,7 +161,7 @@ static int ranked_header(const uint8_t *raw,size_t n,int anchor,const void *mode
     sx_rank_workspace *w=workspace;
     for(int i=0;i<SX_TOP;i++)w->list.base.chosen[i].gain=0;
 #ifdef DECODER_LEAN
-    rank_inline=ranked_inline;rank_inline_ctx=w;rank_inline_timings=SX_RANK_TIMINGS;
+    rank_inline=ranked_inline;rank_inline_ctx=w;rank_inline_timings=SX_RANK_INLINE;
 #endif
     int prior=decode_window_header(raw,n,anchor,model,len,&w->list,sizeof(w->list),frame,&w->list,112,1,header,df,status_layout,residual_pair);
     rank_inline=NULL;
